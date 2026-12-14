@@ -112,10 +112,19 @@ if arguments.contains("--selftest") {
     let files = arguments.filter { $0.hasSuffix(".wav") }
     let engine = arguments.firstIndex(of: "--engine").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
     let realtime = arguments.contains("--realtime")
+    // A models folder other than the app's own, so a test never touches it.
+    let models = arguments.firstIndex(of: "--models").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? ModelStore.defaultRoot
     runCommand {
-        await SelfTest.run(paths: files, engine: engine, realtime: realtime) {
+        await SelfTest.run(paths: files, engine: engine, realtime: realtime) { setting in
+            if setting == .cohere {
+                let recognizer = CohereRecognizer()
+                recognizer.startLoading(store: ModelStore(manifest: .cohereTranscribe, root: models))
+                await recognizer.waitUntilLoaded()
+                return recognizer
+            }
             let recognizer = ParakeetRecognizer()
-            recognizer.startLoading()
+            recognizer.startLoading(store: ModelStore(manifest: .parakeetUltra, root: models))
             await recognizer.waitUntilLoaded()
             return recognizer
         }

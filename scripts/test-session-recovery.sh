@@ -15,7 +15,7 @@ while IFS= read -r file; do
   name=$(basename "$file")
   [[ "$name" == main.swift ]] && continue
   grep -qx "$name" <<< "$excluded" && continue
-  grep -q '^import FluidAudio' "$file" && continue
+  grep -qE '^import (FluidAudio|CTranscribe)' "$file" && continue
   sources+=("$file")
 done < <(find Sources/Murmur -name '*.swift' | sort)
 clang -fobjc-arc -fmodules -c Sources/SonaObjC/SonaObjC.m -I Sources/SonaObjC/include -o "$out/SonaObjC.o"

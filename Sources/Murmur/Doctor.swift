@@ -71,15 +71,16 @@ enum Doctor {
         let config = Config.load()
         // Cheap check only (sizes plus the full-check stamp); the app itself
         // downloads and checks the model at launch, never Doctor.
-        if config.speechEngine == .parakeet, !EnginePolicy.parakeetSupports(Locale.current) {
-            print("  [info] Speech engine: Apple (Parakeet serves English only; this Mac's language is " +
+        if config.speechEngine != .apple, !EnginePolicy.modelsSupport(Locale.current) {
+            print("  [info] Speech engine: Apple (Sona's own models serve English only; this Mac's language is " +
                   "\(Locale.current.language.languageCode?.identifier ?? "unknown"))")
-        } else if config.speechEngine == .parakeet {
-            let store = ModelStore(manifest: .parakeetUltra, root: ModelStore.defaultRoot)
-            check("Parakeet model", store.isReadyCheap(),
+        } else if config.speechEngine != .apple {
+            let cohere = config.speechEngine == .cohere
+            let store = ModelStore(manifest: cohere ? .cohereTranscribe : .parakeetUltra, root: ModelStore.defaultRoot)
+            check(cohere ? "Cohere model" : "Parakeet model", store.isReadyCheap(),
                   store.isReadyCheap()
                     ? "downloaded and checked (\(store.manifest.commit.prefix(7)))"
-                    : "not downloaded yet. Sona downloads it at launch; Apple's engine serves until then.",
+                    : "not downloaded yet. Sona downloads it at launch; \(cohere ? "Parakeet, then " : "")Apple's engine serves until then.",
                   fatal: false)
         } else {
             print("  [info] Speech engine: Apple (config \"engine\": \"apple\")")

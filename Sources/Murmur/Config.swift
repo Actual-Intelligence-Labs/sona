@@ -62,9 +62,9 @@ struct Config: Codable {
     /// Not an app-owned key: save() never writes or removes it, so only a hand
     /// edit turns it on or off.
     var debugTextLogUntil: Date? = nil
-    /// Speech engine as written in the file, "engine": "parakeet" or "apple".
+    /// Speech engine as written in the file, "engine": "cohere", "parakeet" or "apple".
     /// Read through `speechEngine` (SpeechEngine.swift), which gives unknown
-    /// values the default (Parakeet). Not an app-owned key: save() never writes or removes it,
+    /// values this Mac's default. Not an app-owned key: save() never writes or removes it,
     /// so whatever the user wrote stays exactly as written.
     var engine: String? = nil
 

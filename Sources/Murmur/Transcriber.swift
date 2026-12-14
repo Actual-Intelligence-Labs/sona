@@ -14,6 +14,12 @@ protocol Transcriber: AnyObject {
     func finish() async throws -> String
     /// Abandon the session without transcribing.
     func cancel() async
+    /// Whether the last finished text is missing its end.
+    var lastWasCutShort: Bool { get }
+}
+
+extension Transcriber {
+    var lastWasCutShort: Bool { false }
 }
 
 enum TranscriptionError: Error {

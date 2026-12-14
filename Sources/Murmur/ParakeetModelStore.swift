@@ -21,6 +21,21 @@ struct ModelManifest {
 
     var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
 
+    /// Cohere Transcribe 2.0 (Apache-2.0), the 8-bit GGUF conversion Handy's
+    /// maker publishes and Handy itself downloads, pinned to one commit.
+    /// Sources, checked 2026-12-14:
+    /// - commit: https://huggingface.co/api/models/handy-computer/cohere-transcribe-2.0-gguf
+    ///   ("sha" c5ee570b152bafdede71a08da15a10526d889209, last modified 2026-12-07)
+    /// - size and hash: Handy's own catalog (src-tauri/src/catalog/catalog.json),
+    ///   matched by the copy downloaded and tested here
+    static let cohereTranscribe = ModelManifest(
+        name: "cohere-transcribe-2.0",
+        repository: "handy-computer/cohere-transcribe-2.0-gguf",
+        commit: "c5ee570b152bafdede71a08da15a10526d889209",
+        files: [
+            ModelFile(path: "cohere-transcribe-2.0-Q8_0.gguf", size: 2352361856, sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"),
+        ])
+
     /// Parakeet Ultra (CC BY 4.0), the Core ML conversion FluidInference
     /// publishes, pinned to one commit. Sources, checked 2026-11-04:
     /// - commit: https://huggingface.co/api/models/FluidInference/parakeet-ultra-coreml
@@ -72,7 +87,7 @@ enum ModelStoreError: Error, Equatable {
 /// against the manifest's size and SHA-256, and only then moves to its real
 /// name, so a half-written or wrong file is never left where the engine loads
 /// from. After a full check a stamp file is written; later launches check
-/// sizes plus the stamp instead of hashing 600 MB again.
+/// sizes plus the stamp instead of hashing the whole model again.
 struct ModelStore {
     let manifest: ModelManifest
     /// The model's own folder: <root>/<name>/<commit>.
@@ -192,24 +207,94 @@ struct ModelStore {
         guard hex == file.sha256 else { throw ModelStoreError.badHash(file.path) }
     }
 
-    /// URLSession download to a file this process owns. Bounded: a stalled
-    /// connection fails instead of holding the launch task forever.
-    static func download(_ url: URL) async throws -> URL {
+    /// Downloads to a file this process owns, picking up where an earlier try
+    /// stopped: a quit, a closed lid or a slow line never starts 2.4 GB over.
+    /// Bounded: a stalled connection fails instead of holding the launch task
+    /// forever. `install` checks the hash, so a bad mix of two tries is thrown away.
+    static func download(_ url: URL) async throws -> URL { try await download(url, overHotspot: true) }
+
+    static func download(_ url: URL, overHotspot: Bool,
+                         into folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                            .appendingPathComponent("Sona/Downloads", isDirectory: true),
+                         pauses: [Duration] = [.seconds(5), .seconds(60), .seconds(600)]) async throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let file = folder.appendingPathComponent(name + ".download")
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 30 * 60
+        configuration.timeoutIntervalForResource = 2 * 60 * 60
+        configuration.allowsExpensiveNetworkAccess = overHotspot
         configuration.httpAdditionalHeaders = ["User-Agent": "Sona"]
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
-        let (location, response) = try await session.download(from: url)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            try? FileManager.default.removeItem(at: location)
-            throw URLError(.badServerResponse)
+        for pause in pauses {
+            do {
+                try await FileReceiver.receive(url, into: file, configuration)
+                return file
+            } catch is URLError {
+                try await Task.sleep(for: pause)
+            }
         }
-        // URLSession deletes its file when this returns; move it somewhere we own.
-        let owned = FileManager.default.temporaryDirectory
-            .appendingPathComponent("sona-model-\(UUID().uuidString).download")
-        try FileManager.default.moveItem(at: location, to: owned)
-        return owned
+        try await FileReceiver.receive(url, into: file, configuration)
+        return file
+    }
+}
+
+/// Writes one response straight to a file, after whatever the file already holds.
+private final class FileReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let file: URL
+    private let handle: FileHandle
+    private var failure: Error?
+    private var done: CheckedContinuation<Void, Error>?
+
+    private init(_ file: URL) throws {
+        if !FileManager.default.fileExists(atPath: file.path) {
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+        }
+        self.file = file
+        handle = try FileHandle(forWritingTo: file)
+    }
+
+    static func receive(_ url: URL, into file: URL, _ configuration: URLSessionConfiguration) async throws {
+        let receiver = try FileReceiver(file)
+        defer { try? receiver.handle.close() }
+        let had = try receiver.handle.seekToEnd()
+        var request = URLRequest(url: url)
+        if had > 0 { request.setValue("bytes=\(had)-", forHTTPHeaderField: "Range") }
+        let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        try await withCheckedThrowingContinuation { continuation in
+            receiver.done = continuation
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        do {
+            switch (response as? HTTPURLResponse)?.statusCode {
+            case 206: break                                   // the rest of the file
+            case 200: try handle.truncate(atOffset: 0)        // all of it, from the start
+            case 416: return completionHandler(.cancel)       // nothing left to send
+            default: throw URLError(.badServerResponse)
+            }
+            completionHandler(.allow)
+        } catch {
+            failure = error
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil else { return }
+        do { try handle.write(contentsOf: data) } catch {
+            // Most likely a full disk: give the space back.
+            failure = error
+            try? FileManager.default.removeItem(at: file)
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let complete = (task.response as? HTTPURLResponse)?.statusCode == 416
+        if let error = failure ?? (complete ? nil : error) { done?.resume(throwing: error) } else { done?.resume() }
     }
 }

@@ -187,8 +187,10 @@ final class SessionRecoveryTests: NSObject, NSApplicationDelegate {
             check(d.transcribing(recordedSeconds: -5) == d.transcribing, "A clock oddity never shortens the deadline")
             check(d.transcribing(recordedSeconds: 600) >= d.transcribing + 20,
                   "A 10-minute recording gets at least 20 s more to transcribe")
-            check(d.transcribing(recordedSeconds: 600) - d.stopGrace - d.parakeet >= 20,
-                  "After Parakeet's longest wait, the Apple backup still has 20 s for a 10-minute recording")
+            check(d.transcribing(recordedSeconds: 600) - d.stopGrace - d.model - 600 / 60 >= 20,
+                  "After the model's longest wait, the Apple backup still has 20 s for a 10-minute recording")
+            check(d.transcribing == 15 && d.transcribingPerRecordedSecond == 1.0 / 15 && d.model == 10,
+                  "The speech engine tests do their limit sums with these same numbers")
         }
         // A healthy dictation returns to ready and the next press is accepted.
         do {

@@ -11,8 +11,10 @@ swift build -c release
 SONA_NODE_ROOT=$(bash scripts/bootstrap-node.sh)
 STAGING=$(mktemp -d "${TMPDIR:-/tmp}/sona-build.XXXXXX")
 APP="$STAGING/Sona.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp .build/release/Murmur "$APP/Contents/MacOS/Murmur"
+# The Cohere engine (transcribe.cpp), with its links kept as links.
+ditto .build/release/CTranscribe.framework "$APP/Contents/Frameworks/CTranscribe.framework"
 cp Resources/*.png "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/bridge/prompts" "$APP/Contents/Resources/runtime" "$APP/Contents/Resources/Sounds"
 for BRIDGE_MODULE in bridge/*.mjs; do
@@ -24,8 +26,15 @@ cp "$SONA_NODE_ROOT/bin/node" "$APP/Contents/Resources/runtime/node"
 cp "$SONA_NODE_ROOT/LICENSE" "$APP/Contents/Resources/runtime/NODE-LICENSE.txt"
 cp Resources/Sounds/*.wav "$APP/Contents/Resources/Sounds/"
 cp LICENSE "$APP/Contents/Resources/SONA-LICENSE.txt"
-# The Parakeet engine's license and the Mac speech credits (the model itself
-# downloads at first launch and is not in the app).
+# The speech engines' licenses and the Mac speech credits (the models
+# download at first launch and are not in the app).
+# SwiftPM names this folder after the checkout, whatever that is called.
+TRANSCRIBE_CPP=$(echo .build/artifacts/*/CTranscribe/TranscribeCpp.xcframework)
+for NOTICE in LICENSE LICENSE.ggml LICENSE.miniz LICENSE.silero_vad; do
+  printf '==== %s ====\n\n' "$NOTICE"
+  cat "$TRANSCRIBE_CPP/$NOTICE"
+  printf '\n'
+done > "$APP/Contents/Resources/TRANSCRIBE-CPP-LICENSES.txt"
 cp .build/checkouts/FluidAudio/LICENSE "$APP/Contents/Resources/FLUIDAUDIO-LICENSE.txt"
 cp .build/checkouts/FluidAudio/ThirdPartyLicenses/fastcluster-LICENSE.md "$APP/Contents/Resources/FASTCLUSTER-LICENSE.txt"
 cp docs/THIRD-PARTY-MAC.md "$APP/Contents/Resources/THIRD-PARTY-MAC.md"
@@ -70,6 +79,7 @@ if ! security find-identity -p codesigning 2>/dev/null | grep -q "Murmur Dev"; t
   exit 1
 fi
 codesign --force --sign "Murmur Dev" "$APP/Contents/Resources/runtime/node"
+codesign --force --sign "Murmur Dev" "$APP/Contents/Frameworks/CTranscribe.framework"
 codesign --force --sign "Murmur Dev" --identifier dev.murmur.Murmur "$APP"
 codesign --verify --strict "$APP"
 echo "built $APP"

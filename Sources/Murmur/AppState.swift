@@ -56,21 +56,27 @@ final class AppState {
         var transcribing: TimeInterval = 15
         /// Extra release-to-transcript time per second recorded. Parakeet
         /// hears the whole recording after the stop tap, and if it fails Apple
-        /// replays all of it. On an M5 Max a 10-minute recording took about
-        /// 3.4 s in Parakeet and 5 s in the Apple replay, so 1 s per 30 s
-        /// recorded (20 s more for 10 minutes) leaves room on slower Macs.
-        var transcribingPerRecordedSecond: TimeInterval = 1.0 / 30
-        /// Longest Parakeet may take at finish before Apple transcribes the
-        /// same audio instead (DictationTranscriber; shorter for short
-        /// recordings, EnginePolicy.parakeetLimit). Inside `transcribing`, so
-        /// the backup still has time to run.
-        var parakeet: TimeInterval = 10
+        /// replays all of it. On a busy M5 Max the Apple replay of 16 minutes
+        /// took 25 s (2026-12-14), so 1 s per 15 s recorded leaves room for
+        /// the model's own limit first and for slower Macs.
+        var transcribingPerRecordedSecond: TimeInterval = 1.0 / 15
+        /// Longest the model may take at finish, for a short recording, before
+        /// Apple transcribes what it has not finished (DictationTranscriber;
+        /// grows with the recording, EnginePolicy.modelLimit). Inside
+        /// `transcribing`, so the backup still has time to run.
+        var model: TimeInterval = 10
         /// Transcript to inserted text: the bounded cleanup bridge plus insertion.
         var finishing: TimeInterval
         /// Discard to released analyzer.
         var cancelling: TimeInterval = 5
 
         init(bridgeTimeout: TimeInterval) { finishing = bridgeTimeout + 8 }
+
+        /// The two that bound the speech engine slot itself.
+        var speech: SpeechLimits {
+            let deadlines = self
+            return SpeechLimits(model: model, session: { deadlines.transcribing(recordedSeconds: $0) })
+        }
 
         /// The `transcribing` deadline for a recording of this length.
         func transcribing(recordedSeconds: Double) -> TimeInterval {
@@ -622,7 +628,8 @@ final class AppState {
             return
         }
         guard isCurrent(id, .processing) else { retainLate(raw); return }
-        Log.write("transcribe: \(raw.count) chars")
+        let cutShort = transcriber.lastWasCutShort
+        Log.write("transcribe: \(raw.count) chars\(cutShort ? " cut_short=true" : "")")
         guard !raw.isEmpty else {
             sessionFailure = "No speech was detected."
             return
@@ -644,7 +651,9 @@ final class AppState {
         // After the paste, so file work never delays the text.
         recordSession(raw: raw, result: result)
         if method == .pending {
-            sessionFailure = "Text is ready in Copy pending text."
+            sessionFailure = "Text is ready in Copy pending text." + (cutShort ? " Its end is missing." : "")
+        } else if cutShort {
+            sessionFailure = "The end of that dictation is missing."
         }
         if method == .paste {
             try? await Task.sleep(for:.milliseconds(250))

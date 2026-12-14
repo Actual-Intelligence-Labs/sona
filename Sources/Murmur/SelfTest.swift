@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// `Murmur --selftest [--engine apple|parakeet] [--realtime] [file.wav ...]`
+/// `Murmur --selftest [--engine cohere|parakeet|apple] [--realtime] [--models folder] [file.wav ...]`
 ///
 /// Exercises the configured speech engine against audio files, with no
 /// microphone and no Accessibility grant, so the pipeline can be verified
@@ -11,22 +11,23 @@ enum SelfTest {
     /// - Parameters:
     ///   - paths: one file (default fixture) runs two rounds; several files
     ///     run one pass each and print one JSON line per file (the bench).
-    ///   - engine: "apple" or "parakeet"; nil uses the config's choice.
+    ///   - engine: "cohere", "parakeet" or "apple"; nil uses the config's choice.
     ///   - realtime: feed audio at its own pace, as the microphone would, so
     ///     the finish time is the key-up to text wait.
-    ///   - loadParakeet: downloads, checks and loads Parakeet; nil when it
-    ///     fails. Passed in from main.swift, so this file never names the
-    ///     FluidAudio type and the session recovery harness still compiles it.
+    ///   - loadModel: downloads, checks and loads the setting's model; not
+    ///     ready when it fails. Passed in from main.swift, so this file never
+    ///     names an engine library's type and the session recovery harness
+    ///     still compiles it.
     static func run(paths: [String], engine: String?, realtime: Bool,
-                    loadParakeet: () async -> SampleRecognizer?) async -> Int32 {
+                    loadModel: (SpeechEngineSetting) async -> SampleRecognizer) async -> Int32 {
         let sources = paths.isEmpty ? ["windows/tests/Fixtures/jfk.wav"] : paths
         let setting = engine.map { SpeechEngineSetting(configValue: $0) } ?? Config.load().speechEngine
-        // The same language rule as the app: Parakeet serves English only.
+        // The same language rule as the app: the models serve English only.
         let locale = Locale.current
-        let usesParakeet = EnginePolicy.loadsParakeet(setting, locale: locale)
+        let usesModel = EnginePolicy.loadsModel(setting, locale: locale)
         print("Sona self-test")
         print("  engine setting: \(setting.rawValue)")
-        if setting == .parakeet, !usesParakeet {
+        if setting != .apple, !usesModel {
             print("  language: \(locale.identifier) is not English, so Apple serves (\(EngineServed.appleLanguage.rawValue))")
         }
         for source in sources where !FileManager.default.fileExists(atPath: source) {
@@ -34,20 +35,23 @@ enum SelfTest {
             return 1
         }
 
-        var parakeet: SampleRecognizer?
-        if usesParakeet {
+        var model: SampleRecognizer?
+        if usesModel {
             let clock = ContinuousClock()
             let start = clock.now
-            guard let recognizer = await loadParakeet(), recognizer.isReady else {
-                print("  FAIL: Parakeet model did not download, verify or load (see Sona's log)")
+            let recognizer = await loadModel(setting)
+            guard recognizer.isReady else {
+                print("  FAIL: the \(setting.rawValue) model did not download, verify or load (see Sona's log)")
                 return 1
             }
-            print("  parakeet: ready in \(ms(clock.now - start))")
-            parakeet = recognizer
+            print("  \(setting.rawValue): ready in \(ms(clock.now - start))")
+            model = recognizer
         }
-        let cap = AppState.Deadlines(bridgeTimeout: 0).parakeet
-        let transcriber = DictationTranscriber(setting: setting, locale: locale, parakeet: parakeet,
-                                               makeApple: { AppleTranscriber(locale: locale) }, parakeetCap: cap,
+        let limits = AppState.Deadlines(bridgeTimeout: 0).speech
+        let transcriber = DictationTranscriber(setting: setting, locale: locale,
+                                               cohere: setting == .cohere ? model : nil,
+                                               parakeet: setting == .parakeet ? model : nil,
+                                               makeApple: { AppleTranscriber(locale: locale) }, limits: limits,
                                                log: { print("  \($0)") })
         await transcriber.prepare()
 
@@ -59,8 +63,8 @@ enum SelfTest {
                 print("  --- round \(round) ---")
                 guard let result = await transcribeOnce(sources[0], transcriber, realtime: realtime) else { return 1 }
                 guard !result.text.isEmpty else { print("  FAIL: empty transcript"); return 1 }
-                if usesParakeet, transcriber.lastServed != .parakeet {
-                    print("  FAIL: Parakeet was configured but \(transcriber.lastServed?.rawValue ?? "nothing") served")
+                if usesModel, transcriber.lastServed?.rawValue != setting.rawValue {
+                    print("  FAIL: \(setting.rawValue) was configured but \(transcriber.lastServed?.rawValue ?? "nothing") served")
                     return 1
                 }
                 print("  raw: \(result.text)")

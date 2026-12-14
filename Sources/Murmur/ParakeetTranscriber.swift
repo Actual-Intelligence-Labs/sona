@@ -86,22 +86,46 @@ final class ParakeetRecognizer: SampleRecognizer, @unchecked Sendable {
 
 /// Builds the app's engine slot from the config at launch.
 enum SpeechEngines {
-    /// One Parakeet model for the whole process, loaded once and kept, even
-    /// when a stalled session makes AppState replace its transcriber. A user
-    /// whose language is not English keeps Apple for every session, and the
-    /// model is never downloaded or loaded (EnginePolicy.parakeetSupports).
+    /// One copy of each model for the whole process, loaded once and kept,
+    /// even when a stalled session makes AppState replace its transcriber. A
+    /// user whose language is not English keeps Apple for every session, and
+    /// no model is ever downloaded or loaded (EnginePolicy.modelsSupport).
     static func makeFactory(_ config: Config) -> () -> Transcriber {
         let setting = config.speechEngine
         let locale = Locale.current
-        let loads = EnginePolicy.loadsParakeet(setting, locale: locale)
-        let parakeet: ParakeetRecognizer? = loads ? ParakeetRecognizer() : nil
-        parakeet?.startLoading()
+        let loads = EnginePolicy.loadsModel(setting, locale: locale)
+        let cohere = loads && setting == .cohere ? CohereRecognizer() : nil
+        let parakeet = loads ? ParakeetRecognizer() : nil
+        if let cohere, let parakeet {
+            load(cohere, standIn: parakeet)
+        } else {
+            parakeet?.startLoading()
+        }
         Log.write("engine: configured=\(setting.rawValue)" +
-                  (setting == .parakeet && !loads ? " language=not-english; Apple serves, no Parakeet download" : ""))
-        let cap = AppState.Deadlines(bridgeTimeout: 0).parakeet
+                  (setting != .apple && !loads ? " language=not-english; Apple serves, no model download" : ""))
+        let limits = AppState.Deadlines(bridgeTimeout: 0).speech
         return {
-            DictationTranscriber(setting: setting, locale: locale, parakeet: parakeet,
-                                 makeApple: { AppleTranscriber(locale: locale) }, parakeetCap: cap)
+            DictationTranscriber(setting: setting, locale: locale, cohere: cohere, parakeet: parakeet,
+                                 makeApple: { AppleTranscriber(locale: locale) }, limits: limits)
+        }
+    }
+
+    /// Cohere alone once it is on disk. Until then, and if it ever fails to
+    /// load, Parakeet stands in: smaller, so it is ready minutes sooner, and
+    /// already on the disk of anyone who updates.
+    private static func load(_ cohere: CohereRecognizer, standIn parakeet: ParakeetRecognizer) {
+        // 2.4 GB never goes over a phone's hotspot on its own: Parakeet serves.
+        let store = ModelStore(manifest: .cohereTranscribe, root: ModelStore.defaultRoot) {
+            try await ModelStore.download($0, overHotspot: false)
+        }
+        Task.detached(priority: .utility) {
+            if !store.isReadyCheap() {
+                parakeet.startLoading()
+                await parakeet.waitUntilLoaded()
+            }
+            cohere.startLoading(store: store)
+            await cohere.waitUntilLoaded()
+            if !cohere.isReady { parakeet.startLoading() }
         }
     }
 }

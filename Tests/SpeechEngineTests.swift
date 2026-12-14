@@ -1,8 +1,8 @@
 import AVFoundation
 import Foundation
 
-// Pure checks of the Parakeet engine slot (scripts/test-speech-engine.sh):
-// engine choice, the Apple backup, the pinned model download and its checks,
+// Pure checks of the speech engine slot (scripts/test-speech-engine.sh):
+// engine choice, decoding while recording, the Apple backup, the pinned model download and its checks,
 // the silence check and the config key. No microphone, real speech engine,
 // network, window or AI: engines are fakes and downloads are local copies.
 
@@ -22,26 +22,46 @@ final class FakeRecognizer: SampleRecognizer, @unchecked Sendable {
     var stubborn = false
     private(set) var calls = 0
     private(set) var lastSampleCount = 0
+    /// Decodes while recording, as Cohere does.
+    var live = false
+    /// Every call's samples, and its own text when set ("piece 1", "piece 2", ...).
+    private(set) var heard: [[Float]] = []
+    var numbered = false
+    /// The call that throws, counted from 1.
+    var failsAt: Int?
+    /// Every call from this one on throws.
+    var failsFrom: Int?
     var isReady: Bool { ready }
+    var decodesWhileRecording: Bool { live }
     func transcribe(_ samples: [Float]) async throws -> String {
         calls += 1
         lastSampleCount = samples.count
+        heard.append(samples)
+        if calls == failsAt || calls >= failsFrom ?? .max { throw FakeFailure() }
         if delay > .zero, stubborn {
             let seconds = Double(delay.components.seconds)
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { done.resume() }
             }
         } else if delay > .zero { try? await Task.sleep(for: delay) }
-        return try result.get()
+        return numbered ? "piece \(heard.count)" : try result.get()
     }
 }
 
 struct FakeFailure: Error {}
 
+/// AppState's own limits, which this harness does not compile.
+func limits(_ model: TimeInterval, session: @escaping (Double) -> TimeInterval = { 15 + $0 / 15 }) -> SpeechLimits {
+    SpeechLimits(model: model, session: session)
+}
+
 /// Stands in for AppleTranscriber: counts calls and the frames it was fed.
 final class FakeApple: Transcriber {
     var format: AVAudioFormat
     var text = "apple words"
+    var fails = false
+    /// Answers long after every limit, as a stalled system engine can.
+    var hangs = false
     private(set) var begun = 0, finished = 0, cancelled = 0, prepared = 0
     private(set) var framesFed = 0
     init(format: AVAudioFormat) { self.format = format }
@@ -49,7 +69,11 @@ final class FakeApple: Transcriber {
     func prepare() async { prepared += 1 }
     func begin() async throws { begun += 1 }
     func feed(_ buffer: AVAudioPCMBuffer) { framesFed += Int(buffer.frameLength) }
-    func finish() async throws -> String { finished += 1; return text }
+    func finish() async throws -> String { finished += 1
+        if hangs { try? await Task.sleep(for: .seconds(60)) }
+        if fails { throw FakeFailure() }
+        return text
+    }
     func cancel() async { cancelled += 1 }
 }
 
@@ -163,43 +187,56 @@ func testSpeechActivity() {
 // MARK: - Engine choice
 
 func testEngineChoice() {
-    check(SpeechEngineSetting(configValue: nil) == .parakeet, "no engine key means Parakeet")
-    check(SpeechEngineSetting(configValue: "apple") == .apple, "apple picks Apple")
-    check(SpeechEngineSetting(configValue: " Apple ") == .apple, "case and spaces do not matter")
-    check(SpeechEngineSetting(configValue: "parakeet") == .parakeet, "parakeet picks Parakeet")
-    check(SpeechEngineSetting(configValue: "whisper") == .parakeet, "an unknown engine gets the default")
-    check(SpeechEngineSetting(configValue: "") == .parakeet, "an empty engine gets the default")
+    let small: UInt64 = 16 << 30, large: UInt64 = 32 << 30
+    check(SpeechEngineSetting(configValue: nil, memory: large) == .cohere, "no engine key means Cohere on a 32 GB Mac")
+    check(SpeechEngineSetting(configValue: nil, memory: small) == .parakeet, "no engine key means Parakeet on a smaller Mac")
+    for memory in [small, large] {
+        let standard = SpeechEngineSetting.standard(memory: memory)
+        check(SpeechEngineSetting(configValue: "cohere", memory: memory) == .cohere, "cohere picks Cohere on any Mac")
+        check(SpeechEngineSetting(configValue: "apple", memory: memory) == .apple, "apple picks Apple")
+        check(SpeechEngineSetting(configValue: " Apple ", memory: memory) == .apple, "case and spaces do not matter")
+        check(SpeechEngineSetting(configValue: "parakeet", memory: memory) == .parakeet, "parakeet picks Parakeet")
+        check(SpeechEngineSetting(configValue: "whisper", memory: memory) == standard, "an unknown engine gets the default")
+        check(SpeechEngineSetting(configValue: "", memory: memory) == standard, "an empty engine gets the default")
+    }
     check(EnginePolicy.choose(.parakeet, languageSupported: true, parakeetReady: true) == (.parakeet, .parakeet), "a ready Parakeet serves")
-    check(EnginePolicy.choose(.parakeet, languageSupported: true, parakeetReady: false) == (.apple, .appleParakeetNotReady), "Apple serves while Parakeet loads")
-    check(EnginePolicy.choose(.apple, languageSupported: true, parakeetReady: true) == (.apple, .appleConfigured), "the apple setting always uses Apple")
-    check(EnginePolicy.choose(.parakeet, languageSupported: false, parakeetReady: true) == (.apple, .appleLanguage),
-          "a language Parakeet cannot serve uses Apple even with Parakeet loaded")
+    check(EnginePolicy.choose(.parakeet, languageSupported: true, cohereReady: true, parakeetReady: false) == (.apple, .appleParakeetNotReady), "Apple serves while Parakeet loads")
+    check(EnginePolicy.choose(.cohere, languageSupported: true, cohereReady: true, parakeetReady: true) == (.cohere, .cohere), "a ready Cohere serves")
+    check(EnginePolicy.choose(.cohere, languageSupported: true, cohereReady: false, parakeetReady: true) == (.parakeet, .parakeetCohereNotReady), "Parakeet serves while Cohere loads")
+    check(EnginePolicy.choose(.cohere, languageSupported: true, cohereReady: false, parakeetReady: false) == (.apple, .appleCohereNotReady), "Apple serves while both load")
+    check(EnginePolicy.choose(.apple, languageSupported: true, cohereReady: true, parakeetReady: true) == (.apple, .appleConfigured), "the apple setting always uses Apple")
+    for setting in [SpeechEngineSetting.cohere, .parakeet] {
+        check(EnginePolicy.choose(setting, languageSupported: false, cohereReady: true, parakeetReady: true) == (.apple, .appleLanguage),
+              "a language the models cannot serve uses Apple even with them loaded")
+        for id in ["en_US", "en_GB", "en-AU", "en"] {
+            check(EnginePolicy.modelsSupport(Locale(identifier: id)), "English (\(id)) may use the models")
+            check(EnginePolicy.loadsModel(setting, locale: Locale(identifier: id)), "English (\(id)) loads the model")
+        }
+        for id in nonEnglish {
+            check(!EnginePolicy.modelsSupport(Locale(identifier: id)), "\(id) never uses the models")
+            check(!EnginePolicy.loadsModel(setting, locale: Locale(identifier: id)), "\(id) never downloads or loads a model")
+        }
+    }
     check(EngineServed.appleLanguage.rawValue == "apple:language", "the language log code")
-    for id in ["en_US", "en_GB", "en-AU", "en"] {
-        check(EnginePolicy.parakeetSupports(Locale(identifier: id)), "English (\(id)) may use Parakeet")
-        check(EnginePolicy.loadsParakeet(.parakeet, locale: Locale(identifier: id)), "English (\(id)) loads Parakeet")
-    }
-    for id in nonEnglish {
-        check(!EnginePolicy.parakeetSupports(Locale(identifier: id)), "\(id) never uses Parakeet")
-        check(!EnginePolicy.loadsParakeet(.parakeet, locale: Locale(identifier: id)), "\(id) never downloads or loads Parakeet")
-    }
-    check(!EnginePolicy.loadsParakeet(.apple, locale: english), "the apple setting never loads Parakeet")
-    check(EnginePolicy.parakeetLimit(audioSeconds: 5, cap: 10) == 3, "short recordings get the 3 s floor")
-    check(EnginePolicy.parakeetLimit(audioSeconds: 240, cap: 10) == 6, "four minutes get 6 s")
-    check(EnginePolicy.parakeetLimit(audioSeconds: 3600, cap: 10) == 10, "the Parakeet limit never passes its cap")
-    check(AppStateDeadlinesStandIn.parakeetCap < AppStateDeadlinesStandIn.transcribing, "Apple keeps time inside the transcribing deadline")
-}
+    check(!EnginePolicy.loadsModel(.apple, locale: english), "the apple setting never loads a model")
 
-/// Mirrors AppState.Deadlines defaults (AppState is not compiled here). The
-/// session recovery tests compile the real struct; this keeps the ordering honest.
-enum AppStateDeadlinesStandIn {
-    static let parakeetCap: TimeInterval = 10
-    static let transcribing: TimeInterval = 15
+    func whole(_ seconds: Double) -> TimeInterval { EnginePolicy.modelLimit(audioSeconds: seconds, waitingSeconds: seconds, live: false, cap: 10) }
+    func live(_ seconds: Double, _ waiting: Double) -> TimeInterval { EnginePolicy.modelLimit(audioSeconds: seconds, waitingSeconds: waiting, live: true, cap: 10) }
+    check(whole(5) == 3, "short recordings get Parakeet's 3 s floor")
+    check(whole(240) == 6, "four minutes get 6 s")
+    check(whole(921) > 17, "a 15-minute recording is no longer cut off at 10 s")
+    check(live(5, 5) == 4, "short recordings get Cohere's 4 s floor")
+    check(live(921, 22) < 8, "a long recording decoded on the way waits only for its last piece")
+    for seconds in [5.0, 60, 600, 921, 2059, 3600] {
+        let deadline = 15 + seconds / 15   // AppState.Deadlines.transcribing; the session recovery tests pin the real one
+        for limit in [whole(seconds), live(seconds, seconds), live(seconds, min(seconds, 22))] {
+            check(deadline - limit >= seconds / 38, "Apple keeps time to replay all \(Int(seconds)) s at its measured busy speed")
+        }
+    }
 }
 
 let english = Locale(identifier: "en_US")
-/// Chinese, Japanese and Korean are outside Parakeet Ultra; the European ones
-/// were never tested, so Apple keeps them too.
+/// Never tested with the models, so Apple keeps them.
 let nonEnglish = ["ja_JP", "zh-Hans_CN", "zh-Hant_TW", "ko_KR", "de_DE", "fr_FR", "es_ES"]
 
 func speechSamples(seconds: Double) -> [Float] {
@@ -207,7 +244,7 @@ func speechSamples(seconds: Double) -> [Float] {
 }
 
 func pcm(_ samples: [Float]) -> AVAudioPCMBuffer {
-    let buffer = AVAudioPCMBuffer(pcmFormat: DictationTranscriber.parakeetFormat, frameCapacity: AVAudioFrameCount(samples.count))!
+    let buffer = AVAudioPCMBuffer(pcmFormat: DictationTranscriber.modelFormat, frameCapacity: AVAudioFrameCount(samples.count))!
     buffer.frameLength = AVAudioFrameCount(samples.count)
     samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
     return buffer
@@ -221,7 +258,7 @@ func testFallback() async {
         var apples: [FakeApple] = []
         let t = DictationTranscriber(setting: .parakeet, locale: english, parakeet: parakeet,
                                      makeApple: { let a = FakeApple(format: int16Format); apples.append(a); return a },
-                                     parakeetCap: 10, log: { logs.append($0) })
+                                     limits: limits(10), log: { logs.append($0) })
         try! await t.begin()
         let format = await t.requiredFormat
         check(format?.sampleRate == 16000 && format?.channelCount == 1 && format?.commonFormat == .pcmFormatFloat32,
@@ -239,7 +276,7 @@ func testFallback() async {
     do {
         let parakeet = FakeRecognizer()
         let t = DictationTranscriber(setting: .parakeet, locale: english, parakeet: parakeet,
-                                     makeApple: { FakeApple(format: int16Format) }, parakeetCap: 10, log: { _ in })
+                                     makeApple: { FakeApple(format: int16Format) }, limits: limits(10), log: { _ in })
         try! await t.begin()
         t.feed(pcm(pinkNoise(16000 * 3, -45)))
         let text = try! await t.finish()
@@ -251,7 +288,7 @@ func testFallback() async {
         var apples: [FakeApple] = []
         let t = DictationTranscriber(setting: .parakeet, locale: english, parakeet: parakeet,
                                      makeApple: { let a = FakeApple(format: int16Format); apples.append(a); return a },
-                                     parakeetCap: 10, log: { _ in })
+                                     limits: limits(10), log: { _ in })
         try! await t.begin()
         check(await t.requiredFormat == int16Format, "Apple's own format while Apple serves")
         t.feed(pcm(speechSamples(seconds: 1)))
@@ -267,7 +304,7 @@ func testFallback() async {
         logs = []
         let t = DictationTranscriber(setting: .parakeet, locale: Locale(identifier: id), parakeet: parakeet,
                                      makeApple: { let a = FakeApple(format: int16Format); apples.append(a); return a },
-                                     parakeetCap: 10, log: { logs.append($0) })
+                                     limits: limits(10), log: { logs.append($0) })
         for _ in 1...2 {
             try! await t.begin()
             check(await t.requiredFormat == int16Format, "\(id): Apple's own format")
@@ -284,7 +321,7 @@ func testFallback() async {
     do {
         let parakeet = FakeRecognizer()
         let t = DictationTranscriber(setting: .apple, locale: english, parakeet: parakeet,
-                                     makeApple: { FakeApple(format: int16Format) }, parakeetCap: 10, log: { _ in })
+                                     makeApple: { FakeApple(format: int16Format) }, limits: limits(10), log: { _ in })
         try! await t.begin()
         t.feed(pcm(speechSamples(seconds: 1)))
         _ = try! await t.finish()
@@ -297,7 +334,7 @@ func testFallback() async {
         logs = []
         let t = DictationTranscriber(setting: .parakeet, locale: english, parakeet: parakeet,
                                      makeApple: { let a = FakeApple(format: int16Format); apples.append(a); return a },
-                                     parakeetCap: 10, log: { logs.append($0) })
+                                     limits: limits(10), log: { logs.append($0) })
         try! await t.begin()
         t.feed(pcm(speechSamples(seconds: 3)))
         let text = try! await t.finish()
@@ -314,7 +351,7 @@ func testFallback() async {
         var apples: [FakeApple] = []
         let t = DictationTranscriber(setting: .parakeet, locale: english, parakeet: parakeet,
                                      makeApple: { let a = FakeApple(format: int16Format); apples.append(a); return a },
-                                     parakeetCap: 0.2, log: { _ in })
+                                     limits: limits(0.2), log: { _ in })
         try! await t.begin()
         t.feed(pcm(speechSamples(seconds: 1)))
         let clock = ContinuousClock(); let start = clock.now
@@ -326,11 +363,161 @@ func testFallback() async {
     // Same format as Parakeet's: the backup gets the samples unconverted.
     do {
         let samples = speechSamples(seconds: 1.3)
-        let chunks = try! DictationTranscriber.convert(samples, to: DictationTranscriber.parakeetFormat)
+        let chunks = try! DictationTranscriber.convert(samples, to: DictationTranscriber.modelFormat)
         check(chunks.reduce(0) { $0 + Int($1.frameLength) } == samples.count, "no conversion keeps every sample")
         let resampled = try! DictationTranscriber.convert(samples, to: AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false)!)
         let frames = resampled.reduce(0) { $0 + Int($1.frameLength) }
         check(abs(frames - samples.count * 3) <= 192, "converting to 48 kHz keeps the length (\(frames))")
+    }
+}
+
+// MARK: - Decoding while recording
+
+/// Numbered samples never repeat, so a lost or doubled one shows.
+func testPieceCut() {
+    let rate = PieceCut.rate
+    var loud = whiteNoise(rate * 22, -20)
+    for i in (rate * 14)..<(rate * 14 + rate / 2) { loud[i] *= 0.001 }
+    let cut = PieceCut.quietest(loud[...])
+    check(cut > rate * 14 && cut < rate * 14 + rate / 2, "the cut lands inside the pause (\(Double(cut) / Double(rate)) s)")
+    let offset = whiteNoise(rate * 5, -20) + loud
+    check(PieceCut.quietest(offset[(rate * 5)...]) == cut, "a later piece is cut the same way")
+    let even = PieceCut.quietest(whiteNoise(rate * 22, -20)[...])
+    check(even >= PieceCut.earliest && even <= PieceCut.latest, "with no pause at all the cut still stays in range")
+    check(!PieceCut.isDue(rate * 22 - 1) && PieceCut.isDue(rate * 22), "a cut waits for 22 s")
+    check(PieceDecoder.join([" one ", "", "two"]) == "one two", "pieces join with one space and empty ones vanish")
+}
+
+func testLiveDecoding() async {
+    /// A minute of speech-like audio in 0.1 s buffers, waiting for the decoder as real time would.
+    let minute = speechSamples(seconds: 61)
+    func feed(_ t: DictationTranscriber, _ samples: [Float], _ model: FakeRecognizer) async {
+        var at = 0, due = 0
+        while at < samples.count {
+            let end = min(samples.count, at + 1600)
+            t.feed(pcm(Array(samples[at..<end]))); at = end
+            if at / (22 * 16000) > due { due = at / (22 * 16000); try? await Task.sleep(for: .milliseconds(60)) }
+        }
+        try? await Task.sleep(for: .milliseconds(60))
+    }
+    func make(_ model: FakeRecognizer, cap: TimeInterval = 10, _ log: @escaping (String) -> Void = { _ in },
+              apple: @escaping () -> FakeApple = { FakeApple(format: DictationTranscriber.modelFormat) }) -> DictationTranscriber {
+        DictationTranscriber(setting: .cohere, locale: english, cohere: model, parakeet: nil, makeApple: apple, limits: limits(cap), log: log)
+    }
+    // Pieces are decoded on the way, in order, and together are the whole recording.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.numbered = true
+        let t = make(model)
+        for _ in 1...2 {   // the second session must not see the first one's audio
+            let before = model.heard.count
+            try! await t.begin()
+            await feed(t, minute, model)
+            let early = model.heard.count - before
+            check(early >= 2, "pieces are decoded before the key comes up (\(early))")
+            let text = try! await t.finish()
+            let pieces = Array(model.heard[before...])
+            check(Array(pieces.joined()) == minute, "the pieces are the recording, nothing lost, doubled or out of order")
+            check(pieces.dropLast().allSatisfy { $0.count >= PieceCut.earliest && $0.count <= PieceCut.latest }, "every live piece is 10 to 20 s")
+            check(text == (before + 1...model.heard.count).map { "piece \($0)" }.joined(separator: " ") && t.lastServed == .cohere,
+                  "the text is every piece in order: \(text)")
+        }
+    }
+    // A short dictation is one call.
+    do {
+        let model = FakeRecognizer(); model.live = true
+        let t = make(model)
+        try! await t.begin()
+        t.feed(pcm(speechSamples(seconds: 3)))
+        _ = try! await t.finish()
+        check(model.calls == 1 && model.lastSampleCount == 48000, "a short recording is decoded whole")
+    }
+    // An engine that splits long audio itself gets it whole, as before.
+    do {
+        let model = FakeRecognizer()
+        let t = make(model)
+        try! await t.begin(); await feed(t, minute, model); _ = try! await t.finish()
+        check(model.calls == 1 && model.lastSampleCount == minute.count, "Parakeet still hears the whole recording once")
+    }
+    // The model fails partway: its finished text stays and Apple hears only the rest.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.numbered = true; model.failsFrom = 2
+        var apples: [FakeApple] = [], logs: [String] = []
+        let t = make(model, { logs.append($0) }, apple: { let a = FakeApple(format: DictationTranscriber.modelFormat); apples.append(a); return a })
+        try! await t.begin(); await feed(t, minute, model)
+        let text = try! await t.finish()
+        check(text == "piece 1 apple words" && t.lastServed == .appleCohereFailed, "finished text is kept and Apple adds the rest: \(text)")
+        check(apples.last!.framesFed == minute.count - model.heard[0].count, "Apple hears exactly the audio that was not finished")
+        check(!logs.joined().contains("piece 1") && !logs.joined().contains("apple words"), "the log never holds the text")
+    }
+    // Both fail: minutes of finished text still come back.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.numbered = true; model.failsFrom = 2
+        let t = make(model, apple: { let a = FakeApple(format: DictationTranscriber.modelFormat); a.fails = true; return a })
+        try! await t.begin(); await feed(t, minute, model)
+        let text = try? await t.finish()
+        check(text == "piece 1", "when Apple fails too, the finished part is not thrown away")
+        check(t.lastWasCutShort, "and the app is told its end is missing")
+        try! await t.begin()
+        check(!t.lastWasCutShort, "the next dictation starts clean")
+    }
+    // Apple stalls instead of failing: the finished text still comes back, before AppState gives up.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.numbered = true; model.failsFrom = 2
+        let t = DictationTranscriber(setting: .cohere, locale: english, cohere: model, parakeet: nil,
+                                     makeApple: { let a = FakeApple(format: DictationTranscriber.modelFormat); a.hangs = true; return a },
+                                     limits: limits(10, session: { _ in 3 }), log: { _ in })
+        try! await t.begin(); await feed(t, minute, model)
+        let clock = ContinuousClock(), start = clock.now
+        let text = try? await t.finish()
+        check(text == "piece 1" && t.lastWasCutShort && clock.now - start < .seconds(2.5), "a stalled Apple cannot take finished text with it")
+    }
+    // One bad piece: its halves are tried, the model keeps the rest and Apple stays out.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.numbered = true; model.failsAt = 2
+        let t = make(model)
+        try! await t.begin(); await feed(t, minute, model)
+        let text = try! await t.finish()
+        check(model.heard[2] + model.heard[3] == model.heard[1], "the halves are the piece that failed")
+        check(t.lastServed == .cohere && !t.lastWasCutShort && text.hasPrefix("piece 1 piece 3 piece 4 piece 5"), "one bad piece stays with the model: \(text)")
+    }
+    // A buffer that lands while the dictation is discarded.
+    do {
+        let model = FakeRecognizer(); model.live = true
+        let t = make(model), tenth = pcm(speechSamples(seconds: 0.1))
+        for _ in 0..<300 {
+            try! await t.begin()
+            async let fed: Void = Task.detached { for _ in 0..<20 { t.feed(tenth) } }.value
+            await t.cancel()
+            await fed
+        }
+        check(true, "feeding during a discard never crashes")
+    }
+    // Both fail with nothing finished: that is an error, never an empty success.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.failsFrom = 1
+        let t = make(model, apple: { let a = FakeApple(format: DictationTranscriber.modelFormat); a.fails = true; return a })
+        try! await t.begin(); t.feed(pcm(speechSamples(seconds: 2)))
+        let text = try? await t.finish()
+        check(text == nil, "nothing finished and no backup is a failure")
+    }
+    // The model stalls: the limit fires and Apple takes over.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.delay = .seconds(8); model.stubborn = true
+        let t = make(model, cap: 0.2)
+        try! await t.begin(); t.feed(pcm(speechSamples(seconds: 1)))
+        let clock = ContinuousClock(), start = clock.now
+        let text = try! await t.finish()
+        check(text == "apple words" && clock.now - start < .seconds(4), "a stalled Cohere hands over to Apple in time")
+    }
+    // Discarded: nothing from it reaches the next dictation.
+    do {
+        let model = FakeRecognizer(); model.live = true; model.numbered = true
+        let t = make(model)
+        try! await t.begin(); await feed(t, minute, model); await t.cancel()
+        let before = model.heard.count
+        try! await t.begin(); t.feed(pcm(speechSamples(seconds: 2)))
+        let text = try! await t.finish()
+        check(text == "piece \(before + 1)" && model.lastSampleCount == 32000, "a discarded dictation leaves nothing behind")
     }
 }
 
@@ -363,7 +550,7 @@ func resample(_ samples: [Float], by factor: Int) -> [Float] { samples.flatMap {
 func testAppleSilence() async {
     let quietRoom = pinkNoise(16000 * 2, -70)
     let formats: [(String, AVAudioFormat)] = [
-        ("16 kHz Float32", DictationTranscriber.parakeetFormat),
+        ("16 kHz Float32", DictationTranscriber.modelFormat),
         ("16 kHz Int16", int16Format),
         ("48 kHz Float32", AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false)!),
         ("44.1 kHz Int16", AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44100, channels: 1, interleaved: true)!),
@@ -380,7 +567,7 @@ func testAppleSilence() async {
             let parakeet = FakeRecognizer(); parakeet.ready = setting == .apple
             let t = DictationTranscriber(setting: setting, locale: english, parakeet: parakeet,
                                          makeApple: { let a = FakeApple(format: format); a.text = "okay"; apples.append(a); return a },
-                                         parakeetCap: 10, log: { logs.append($0) })
+                                         limits: limits(10), log: { logs.append($0) })
             try! await t.begin()
             t.feed(pcm(Array(silent[..<(silent.count / 2)]), as: format)); t.feed(pcm(Array(silent[(silent.count / 2)...]), as: format))
             let text = try! await t.finish()
@@ -401,7 +588,7 @@ func testAppleSilence() async {
     do {
         let apple = FakeApple(format: int16Format)
         let t = DictationTranscriber(setting: .apple, locale: english, parakeet: nil, makeApple: { apple },
-                                     parakeetCap: 10, log: { _ in })
+                                     limits: limits(10), log: { _ in })
         try! await t.begin()
         let text = try! await t.finish()
         check(text.isEmpty && t.lastServed == .silence && apple.cancelled == 1, "no audio at all types nothing")
@@ -411,7 +598,7 @@ func testAppleSilence() async {
         let float64 = AVAudioFormat(commonFormat: .pcmFormatFloat64, sampleRate: 16000, channels: 1, interleaved: false)!
         let apple = FakeApple(format: float64)
         let t = DictationTranscriber(setting: .apple, locale: english, parakeet: nil, makeApple: { apple },
-                                     parakeetCap: 10, log: { _ in })
+                                     limits: limits(10), log: { _ in })
         try! await t.begin()
         t.feed(pcm(quietRoom, as: float64))
         let text = try! await t.finish()
@@ -421,7 +608,7 @@ func testAppleSilence() async {
     do {
         let apple = FakeApple(format: int16Format)
         let t = DictationTranscriber(setting: .apple, locale: english, parakeet: nil, makeApple: { apple },
-                                     parakeetCap: 10, log: { _ in })
+                                     limits: limits(10), log: { _ in })
         try! await t.begin()
         t.feed(pcm(speechSamples(seconds: 2), as: int16Format))
         await t.cancel()
@@ -437,7 +624,7 @@ func testAppleSilence() async {
     two.int16ChannelData![0][0] = 16384; two.int16ChannelData![0][1] = -16384
     two.int16ChannelData![0][2] = 8192; two.int16ChannelData![0][3] = 0
     check(PCMSamples.interleaved(two) == [0.5, -0.5, 0.25, 0], "interleaved Int16 reads in frame and channel order")
-    let mono = PCMSamples.mono(two, into: DictationTranscriber.parakeetFormat)
+    let mono = PCMSamples.mono(two, into: DictationTranscriber.modelFormat)
     check(mono.map { Array(UnsafeBufferPointer(start: $0.floatChannelData![0], count: Int($0.frameLength))) } == [0, 0.125],
           "the mono mix averages every channel")
 }
@@ -467,6 +654,11 @@ func testModelStore() async throws {
           "Parakeet Ultra is pinned to its audited commit")
     check(ModelManifest.parakeetUltra.files.count == 20 && ModelManifest.parakeetUltra.files.allSatisfy { $0.sha256.count == 64 && $0.size > 0 },
           "every Parakeet file has a size and a SHA-256")
+
+    let cohere = ModelManifest.cohereTranscribe
+    check(cohere.files.count == 1 && cohere.files[0].sha256.count == 64 && cohere.url(for: cohere.files[0]).absoluteString ==
+        "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
+          "Cohere is pinned to its tested commit, with a size and a SHA-256")
 
     var fetches: [String] = []
     /// Copies from the origin folder, optionally corrupting what it hands back.
@@ -578,12 +770,14 @@ func testConfig() {
     try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let url = dir.appendingPathComponent("config.json")
     func decode(_ json: String) -> Config { try! JSONDecoder().decode(Config.self, from: Data(json.utf8)) }
-    check(decode("{}").speechEngine == .parakeet, "no engine key decodes to Parakeet")
+    let standard = SpeechEngineSetting(configValue: nil)
+    check(decode("{}").speechEngine == standard, "no engine key decodes to this Mac's default")
+    check(decode(#"{"engine":"cohere"}"#).speechEngine == .cohere, "engine cohere decodes")
     check(decode(#"{"engine":"apple"}"#).speechEngine == .apple, "engine apple decodes")
     check(decode(#"{"engine":"parakeet"}"#).speechEngine == .parakeet, "engine parakeet decodes")
-    check(decode(#"{"engine":"whisper"}"#).speechEngine == .parakeet, "an unknown engine decodes to the default")
+    check(decode(#"{"engine":"whisper"}"#).speechEngine == standard, "an unknown engine decodes to the default")
     let typed = decode(#"{"engine":5,"hotkey":"f8"}"#)
-    check(typed.speechEngine == .parakeet && typed.hotkey == "f8", "a non-string engine never fails the rest of the file")
+    check(typed.speechEngine == standard && typed.hotkey == "f8", "a non-string engine never fails the rest of the file")
     for value in ["apple", "whisper"] {
         try! Data(#"{"engine":"\#(value)","hotkey":"right-command"}"#.utf8).write(to: url)
         var config = Config.load(from: url)
@@ -606,7 +800,8 @@ func testConfig() {
 func testCredits() {
     let text = ThirdPartyCredits.text
     for required in ["moondream", "NVIDIA", "FluidInference", "https://creativecommons.org/licenses/by/4.0/",
-                     "converted copy", "not under Sona's license", "FluidAudio", "Apache License 2.0"] {
+                     "converted copy", "not under Sona's license", "FluidAudio", "Apache License 2.0",
+                     "Cohere Labs", "transcribe.cpp", "MIT License", "Handy"] {
         check(text.contains(required), "the About credits name \(required)")
     }
     check(!text.contains("\u{2014}") && !text.contains("\u{2013}"), "no em or en dashes in the credits")
@@ -615,6 +810,8 @@ func testCredits() {
           "the notices file names the pinned model commit and engine version")
     check(ModelManifest.parakeetUltra.totalBytes == 632_314_500 && notices.contains("632,314,500"),
           "the notices file states the manifest's byte total")
+    check(notices.contains(ModelManifest.cohereTranscribe.commit) && notices.contains("2,352,361,856") && notices.contains("0.6.0"),
+          "the notices file names the pinned Cohere commit, its size and its engine version")
 }
 
 @main
@@ -623,6 +820,8 @@ struct SpeechEngineMain {
         testSpeechActivity()
         testEngineChoice()
         await testFallback()
+        testPieceCut()
+        await testLiveDecoding()
         await testAppleSilence()
         do { try await testModelStore() } catch { check(false, "model store threw \(error)") }
         testConfig()
