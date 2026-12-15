@@ -388,6 +388,15 @@ func testPieceCut() {
     check(PieceDecoder.join([" one ", "", "two"]) == "one two", "pieces join with one space and empty ones vanish")
 }
 
+func testNoiseFloor() {
+    let muted = NoiseFloor.under([Float](repeating: 0, count: 16000))
+    check(muted.allSatisfy { abs($0) <= NoiseFloor.peak } && Set(muted).count > 15000, "a muted mic's zeros become faint noise")
+    check(abs(muted.reduce(0, +) / 16000) < 2e-6, "the noise has no offset")
+    check(NoiseFloor.under([Float](repeating: 0, count: 16000)) == muted, "the same recording always gives the same samples")
+    let loud = NoiseFloor.under([0.5, .nan, -.infinity])
+    check(abs(loud[0] - 0.5) < 1e-4 && loud.allSatisfy { $0.isFinite }, "speech is unchanged and bad samples are cleared")
+}
+
 func testLiveDecoding() async {
     /// A minute of speech-like audio in 0.1 s buffers, waiting for the decoder as real time would.
     let minute = speechSamples(seconds: 61)
@@ -821,6 +830,7 @@ struct SpeechEngineMain {
         testEngineChoice()
         await testFallback()
         testPieceCut()
+        testNoiseFloor()
         await testLiveDecoding()
         await testAppleSilence()
         do { try await testModelStore() } catch { check(false, "model store threw \(error)") }

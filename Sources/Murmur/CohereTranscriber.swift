@@ -148,8 +148,8 @@ final class CohereRecognizer: SampleRecognizer, @unchecked Sendable {
 
     private static func run(_ session: OpaquePointer, _ samples: [Float]) throws -> String {
         guard !samples.isEmpty else { return "" }
-        // The engine refuses non-finite samples.
-        let clean = samples.map { $0.isFinite ? $0 : 0 }
+        // Also clears non-finite samples, which the engine refuses.
+        let clean = NoiseFloor.under(samples)
         var params = transcribe_run_params()
         transcribe_run_params_init(&params)
         let status = "en".withCString { english in

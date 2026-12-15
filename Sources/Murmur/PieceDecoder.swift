@@ -43,6 +43,28 @@ enum PieceCut {
     }
 }
 
+/// Faint noise under every piece Cohere hears.
+///
+/// A mic muted at the hardware or by its driver delivers exact zeros. Over
+/// those Cohere writes sentences nobody said, and a click among them makes it
+/// repeat itself until it runs out of room. Measured 2026-12-15 on the Mac and
+/// Windows models: with no noise, 16 of 96 clips of clicks, key taps, hum and
+/// offsets over zeros came back with words on the Mac; with this, none of 318
+/// did on either. It is about the last bit of a 16-bit recording, and fixed,
+/// so a recording always gives the same text.
+enum NoiseFloor {
+    static let peak: Float = 6e-5
+
+    /// The samples with the noise added; a non-finite one counts as zero.
+    static func under(_ samples: [Float]) -> [Float] {
+        var state: UInt32 = 1
+        return samples.map {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            return ($0.isFinite ? $0 : 0) + Float(Int32(bitPattern: state)) * (peak / 2_147_483_648)
+        }
+    }
+}
+
 /// One recording's samples and the text decoded from them so far.
 ///
 /// With a recognizer that decodes while recording, each finished piece is
