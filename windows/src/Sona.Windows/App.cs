@@ -190,9 +190,10 @@ internal sealed class App : Application
             cohereVerified = wantsCohere && await Task.Run(() => VerifiedDownloader.IsValidAsync(CohereFolder, SpeechModels.Cohere));
             if (cohereVerified) _ = transcriber.PreloadCohereAsync(CohereFolder);
             if (activeModel == wanted && (!wantsCohere || cohereVerified)) ResumeShortcut();
-            // Migration: dictation keeps working on the verified Whisper model; Save in Settings fetches what is missing.
-            else if (ready && activeModel == wanted) OpenSettings($"Sona has a new, more accurate English engine, Cohere Transcribe, with Whisper as the backup. Save to download it once (about {SpeechModels.Cohere.TotalSize / 1_000_000} MB, in the background). Until it is verified, dictation keeps using Whisper.");
-            else if (ready) OpenSettings("Sona now uses Cohere Transcribe as the English engine and Whisper's English-only model as its backup. Save to download them once (about 148 MB, then about " + SpeechModels.Cohere.TotalSize / 1_000_000 + " MB in the background). Until then, dictation keeps using the current model.");
+            // Migration: dictation works on the verified Whisper model; Save in Settings fetches what is missing. English
+            // ran on Parakeet in 0.4.0, which is gone, so until then it is on the less accurate backup.
+            else if (ready && activeModel == wanted) OpenSettings($"Sona has a new, more accurate English engine, Cohere Transcribe. Save to download it once (about {SpeechModels.Cohere.TotalSize / 1_000_000} MB, in the background). Until it is ready, English runs on Whisper, the backup, which makes more mistakes.");
+            else if (ready) OpenSettings("Sona now uses Cohere Transcribe as the English engine and Whisper's English-only model as its backup. Save to download them once (about 148 MB, then about " + SpeechModels.Cohere.TotalSize / 1_000_000 + " MB in the background). Until then, English runs on the Whisper model you already have, which makes more mistakes.");
             else OpenSettings();
         }
         catch { OpenSettings(); }

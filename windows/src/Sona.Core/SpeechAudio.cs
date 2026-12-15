@@ -72,6 +72,24 @@ public static class SpeechAudio
         return output;
     }
 
+    /// Faint noise under everything Cohere hears, the same as the Mac's NoiseFloor. A mic muted at the hardware or by its
+    /// driver delivers exact zeros. Over those Cohere writes sentences nobody said, and a click among them makes it
+    /// repeat itself until it runs out of room. Measured 2026-12-15 on this model: with no noise, 20 of 96 clips of
+    /// clicks, key taps, hum and offsets over zeros came back with words; with this, none of 318. It is about the last bit of
+    /// a 16-bit recording, and fixed, so a recording always gives the same text. Non-finite samples count as zero.
+    public static float[] WithNoiseFloor(ReadOnlySpan<float> samples)
+    {
+        var output = new float[samples.Length];
+        uint state = 1;
+        for (int i = 0; i < output.Length; i++)
+        {
+            state = unchecked(state * 1664525 + 1013904223);
+            output[i] = (float.IsFinite(samples[i]) ? samples[i] : 0) + unchecked((int)state) * (NoiseFloorPeak / 2147483648f);
+        }
+        return output;
+    }
+    public const float NoiseFloorPeak = 6e-5f;
+
     /// Where one long 16 kHz recording is cut into pieces that the engine decodes one at a time, as (start, length).
     /// Measured with the former engine, Parakeet, 2026-11-05 on 18 recordings of 250 to 300 s: one pass dropped a whole sentence in 3 of 12 and peaked
     /// at 4.2 GB; cutting at the quietest 0.3 s between 10 and 20 s after the previous cut lost nothing, scored

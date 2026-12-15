@@ -17,6 +17,7 @@ internal sealed class Transcriber : IDisposable
     private readonly EngineGate cohereGate = new();
     private CohereRecognizer? cohere;
     private readonly CohereHealth cohereHealth = new();
+    private volatile bool quitting;
     public CohereHealth Health => cohereHealth;
     /// A load, warm-up, release or overrun decode holds Cohere; a dictation now runs on Whisper.
     internal bool CohereBusy => cohereGate.Busy;
@@ -64,8 +65,7 @@ internal sealed class Transcriber : IDisposable
             try { engine.Transcribe(new float[SpeechAudio.SampleRate]); }
             catch (Exception e)
             {
-                App.Log(SpeechEngines.CohereDecodeFailed, e);
-                cohereHealth.DecodeFailed(folder);
+                if (!quitting) { App.Log(SpeechEngines.CohereDecodeFailed, e); cohereHealth.DecodeFailed(folder); }
                 try { engine.Dispose(); } catch { }
                 cohere = null;
             }
@@ -75,9 +75,11 @@ internal sealed class Transcriber : IDisposable
     /// Frees the loaded Cohere model, for a switch away from English. Skipped while a decode still runs.
     public void ReleaseCohere() => cohereGate.TryRun(() => { cohere?.Dispose(); cohere = null; });
 
-    /// For a quit: a decode in hand gives up, then the model is freed, so the process never exits with the engine at work.
+    /// For a quit, and final: a decode in hand gives up and the model is freed. A load in hand cannot be stopped, but what
+    /// follows it can. Waits three seconds at most, so a very slow PC can still exit with the engine at work.
     public void StopCohere()
     {
+        quitting = true;
         cohere?.Stop();
         cohereGate.TryRun(() => { cohere?.Dispose(); cohere = null; }, TimeSpan.FromSeconds(3));
     }
@@ -123,8 +125,10 @@ internal sealed class Transcriber : IDisposable
     {
         if (cohere != null && string.Equals(cohere.Folder, folder, StringComparison.OrdinalIgnoreCase)) return cohere;
         cohere?.Dispose(); cohere = null;
-        try { cohere = new CohereRecognizer(folder, Threads); return cohere; }
+        try { cohere = new CohereRecognizer(folder, Threads); }
         catch (Exception e) { cohereHealth.LoadFailed(folder); throw new CohereLoadException(e); }
+        if (quitting) cohere.Stop(); // StopCohere ran while this loaded and had nothing to stop yet.
+        return cohere;
     }
 
     private WhisperFactory? factory;

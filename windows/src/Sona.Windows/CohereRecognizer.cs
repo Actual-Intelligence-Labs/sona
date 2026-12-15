@@ -41,13 +41,15 @@ internal sealed class CohereRecognizer : IDisposable
         var texts = new List<string>();
         foreach (var (start, length) in SpeechAudio.SpeechPieces(samples))
         {
-            string text = Decode(start == 0 && length == samples.Length ? samples : samples[start..(start + length)]);
+            string text = Decode(SpeechAudio.WithNoiseFloor(samples.AsSpan(start, length)));
             if (text.Length > 0) texts.Add(text);
         }
         return string.Join(' ', texts);
     }
 
-    /// Makes a decode still running on another thread give up within moments, so a quit can free the model.
+    /// Makes a decode still running on another thread give up, so a quit can free the model. It throws
+    /// OperationCanceledException. The engine looks between steps, so the first step of a piece, about a second of
+    /// work or less on a fast PC, finishes first.
     public void Stop() => stopping = true;
 
     public void Dispose()
@@ -64,7 +66,9 @@ internal sealed class CohereRecognizer : IDisposable
         try
         {
             options.Language = english;
-            Check(transcribe_run(session, samples, samples.Length, ref options));
+            int status = stopping ? 0 : transcribe_run(session, samples, samples.Length, ref options);
+            if (stopping) throw new OperationCanceledException();
+            Check(status);
             return (Marshal.PtrToStringUTF8(transcribe_full_text(session)) ?? "").Trim();
         }
         finally { Marshal.FreeCoTaskMem(english); }

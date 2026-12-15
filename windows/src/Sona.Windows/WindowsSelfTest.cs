@@ -505,6 +505,12 @@ internal static class WindowsSelfTest
         checks["pipeline_long_recording_pieces"] = SpeechAudio.SpeechPieces(longRecording).Count;
         int sentences = pieces.Text.ToLowerInvariant().Split("americans").Length - 1;
         Check("pipeline_long_recording_in_pieces", pieces.Engine == SpeechEngine.Cohere && SpeechAudio.SpeechPieces(longRecording).Count > 1 && sentences == 4);
+        // A mic muted between two sentences delivers exact zeros, over which this model makes up words without the noise
+        // SpeechAudio.WithNoiseFloor adds. Only the two sentences may come back.
+        var muted = await transcriber.TranscribeAsync([.. samples, .. new float[SpeechAudio.SampleRate * 25], .. samples], route, cancellation.Token, null);
+        int Words(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        checks["pipeline_muted_stretch_words"] = $"{Words(muted.Text)}, one sentence is {Words(warmed.Text)}";
+        Check("pipeline_muted_stretch_adds_no_words", muted.Engine == SpeechEngine.Cohere && Math.Abs(Words(muted.Text) - 2 * Words(warmed.Text)) <= 1);
         // Quitting during a decode: the decode gives up and the model is freed well inside the three seconds a quit waits.
         var interrupted = transcriber.TranscribeAsync([.. longRecording, .. longRecording, .. longRecording], route, cancellation.Token, null);
         await Task.Delay(1000);

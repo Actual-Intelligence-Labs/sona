@@ -682,6 +682,12 @@ var edgePieces = SpeechAudio.SpeechPieces(edge);
 Check(Covers(edgePieces, edge.Length) && edgePieces.Count == 2 && edgePieces.All(p => p.Length >= 16000), "no cut leaves a last piece under 1 s, even when the quietest spot is at the very end");
 var badLong = Speechy(45); badLong[5000] = float.NaN;
 Check(Covers(SpeechAudio.SpeechPieces(badLong), badLong.Length), "a non-finite sample does not break the cuts");
+// The faint noise under what Cohere hears: a muted mic's exact zeros made it write sentences nobody said.
+var mutedMic = SpeechAudio.WithNoiseFloor(new float[16000]);
+Check(mutedMic.All(v => Math.Abs(v) <= SpeechAudio.NoiseFloorPeak) && mutedMic.Distinct().Count() > 15000 && Math.Abs(mutedMic.Average()) < 2e-6, "a muted mic's zeros become faint noise with no offset");
+Check(SpeechAudio.WithNoiseFloor(new float[16000]).SequenceEqual(mutedMic), "the same recording always gives the same samples");
+var floored = SpeechAudio.WithNoiseFloor([0.5f, float.NaN, float.NegativeInfinity]);
+Check(Math.Abs(floored[0] - 0.5f) < 1e-4f && floored.All(float.IsFinite), "the noise leaves speech unchanged and clears bad samples");
 Check(new AppSettings().MaximumRecordingSeconds == 300 && new AppSettings { MaximumRecordingSeconds = 900 }.Validate().MaximumRecordingSeconds == 300, "recordings run to 300 s by default, the most the pieces were measured on");
 // High hiss above 8 kHz is not what the engine hears, so it no longer raises the floor the speech check measures.
 float[] Hiss(int n, double dbfs) { var noise = WhiteNoise(n, dbfs); var high = new float[n]; for (int i = 1; i < n - 1; i++) high[i] = (noise[i] - 0.5f * (noise[i - 1] + noise[i + 1])) * 0.8165f; return high; }
