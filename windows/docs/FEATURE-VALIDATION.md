@@ -1,6 +1,6 @@
 # Current feature scope
 
-Sona is now dictation only. The second shortcut, Assistant settings, screen capture and conversation runtime have been removed from the Windows executable. See `ASSISTANT-VALIDATION.md` for the retirement boundary and `MANUAL-TESTS.md` for the updated native gate. Core tests include legacy configuration loading without another active shortcut.
+Sona supports dictation and optional camera prompts. The legacy command shortcut, Assistant settings, screen capture and conversation runtime have been removed from the Windows executable. See `ASSISTANT-VALIDATION.md` for the retirement boundary and `MANUAL-TESTS.md` for the updated native gate. Core tests include legacy configuration loading without another active shortcut.
 
 The remainder of this file is historical implementation evidence, not a claim that those retired features still exist or that the current Windows build has been tested on hardware.
 

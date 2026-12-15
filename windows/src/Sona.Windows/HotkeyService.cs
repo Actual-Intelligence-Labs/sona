@@ -7,12 +7,17 @@ using Sona.Core;
 
 namespace Sona.Windows;
 
-// Owns exactly one dictation shortcut. Retired command bindings are never registered.
+// One dictation shortcut and an optional video shortcut. Retired command bindings stay inert.
 // The Mac's gesture for both kinds of shortcut (DictationGesture): the low-level hook sees each press and release.
 // A chord is also registered with RegisterHotKey, which reserves it and keeps its key from the focused app, as before.
 internal sealed class HotkeyService : IDisposable
 {
     private const int Id = 0x534F;
+    private const int VideoId = Id + 1;
+    private Shortcut? video;
+    private VideoGesture videoGesture = new(false);
+    private bool holdVideo;
+    public event Action<VideoAction>? Video;
     private readonly HwndSource source = new(new HwndSourceParameters("Sona shortcut receiver") { Width = 0, Height = 0, ParentWindow = new nint(-3) });
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     private volatile bool enabled;
@@ -32,34 +37,41 @@ internal sealed class HotkeyService : IDisposable
         this.allowSyntheticForTests = allowSyntheticForTests;
         source.AddHook(Message);
     }
-    public void Configure(Shortcut value)
+    public void Configure(Shortcut value) => ConfigureShortcuts(value, null, false);
+    public void ConfigureShortcuts(Shortcut value, Shortcut? camera, bool hold)
     {
         var old = shortcut; bool wasEnabled = enabled;
+        var oldVideo = video; bool oldHold = holdVideo;
         Disable();
         try
         {
             if (!value.IsValid) throw new ArgumentException("Choose a supported shortcut.");
+            if (camera != null && !ShortcutPolicy.VideoAllowed(camera, value))
+                throw new ArgumentException("Choose a separate video shortcut.");
             shortcut = value;
-            lock (gate) { gesture = new(); epoch++; }
+            lock (gate) { gesture = new(); video = camera; holdVideo = hold; videoGesture = new(hold); epoch++; }
             if (!value.IsModifierOnly && !Native.RegisterHotKey(source.Handle, Id, value.Modifiers | 0x4000, (uint)value.VirtualKey))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "This shortcut is already used or reserved by Windows. Choose another.");
+            if (camera is { IsModifierOnly: false } && !Native.RegisterHotKey(source.Handle, VideoId, camera.Modifiers | 0x4000, (uint)camera.VirtualKey))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "This video shortcut is already in use. Choose another.");
             try { hook = ShortcutHook.Start(value, allowSyntheticForTests, this); }
             // Without the hook a chord still starts and stops dictation as a tap, through WM_HOTKEY.
-            catch (Win32Exception) when (!value.IsModifierOnly) { }
+            catch (Win32Exception) when (!value.IsModifierOnly && camera == null) { }
             enabled = true;
         }
         catch
         {
-            Disable(); shortcut = old;
-            if (wasEnabled) { try { Configure(old); } catch { throw new InvalidOperationException("The new shortcut failed and the previous shortcut could not be restored. Reopen Settings to choose an available key."); } }
+            Disable(); shortcut = old; video = oldVideo; holdVideo = oldHold;
+            if (wasEnabled) { try { ConfigureShortcuts(old, oldVideo, oldHold); } catch { throw new InvalidOperationException("The new shortcut failed and the previous shortcut could not be restored. Reopen Settings to choose an available key."); } }
             throw;
         }
     }
     public void Disable()
     {
         enabled = false;
-        lock (gate) { gesture.Reset(); epoch++; }
+        lock (gate) { gesture.Reset(); videoGesture.Reset(); epoch++; }
         Native.UnregisterHotKey(source.Handle, Id);
+        Native.UnregisterHotKey(source.Handle, VideoId);
         var old = hook; hook = null;
         old?.Dispose();
     }
@@ -69,9 +81,11 @@ internal sealed class HotkeyService : IDisposable
     public void Rearm() => hook?.Rearm();
     /// The dictation ended or was declined (the Mac's resetGesture): the next press begins afresh, and the release
     /// of a press still held does nothing.
-    public void ResetGesture() { lock (gate) { gesture.Reset(); epoch++; } }
+    public void ResetGesture() { lock (gate) { gesture.Reset(); videoGesture.Reset(); epoch++; } }
     private nint Message(nint window, int message, nint wParam, nint lParam, ref bool handled)
     {
+        // Reserve a chord but never start a camera from a posted message.
+        if (message == Native.WmHotkey && wParam.ToInt32() == VideoId) { handled = true; return 0; }
         if (message == Native.WmHotkey && wParam.ToInt32() == Id)
         {
             handled = true;
@@ -105,7 +119,64 @@ internal sealed class HotkeyService : IDisposable
             return true;
         }
     }
-    private void Rehooked(ShortcutHook from) { lock (gate) if (from == hook) gesture.Rehooked(); }
+    private void Rehooked(ShortcutHook from)
+    {
+        lock (gate) if (from == hook) { gesture.Rehooked(); videoGesture.Reset(); }
+    }
+    private void QueueVideo(VideoAction action)
+    {
+        if (action == VideoAction.None) return;
+        int expected = epoch;
+        dispatcher.BeginInvoke(() =>
+        {
+            lock (gate) if (!enabled || epoch != expected) return;
+            Video?.Invoke(action);
+        });
+    }
+    private async Task CheckHoldAsync(VideoGesture current, int generation, int key)
+    {
+        await Task.Delay(VideoGesture.Delay + 20).ConfigureAwait(false);
+        lock (gate)
+        {
+            if (!enabled || current != videoGesture || !Native.Held(key)) return;
+            QueueVideo(current.Tick(generation, Environment.TickCount64));
+        }
+    }
+    // A modifier pressed in the middle of a selection, drag or keypress isn't a tap.
+    // Sample only on a candidate shortcut, and retain no key identities.
+    private static bool OtherInputHeld()
+    {
+        for (int key = 1; key <= 254; ++key)
+        {
+            if (key is 0x10 or 0x11 or 0x12 or 0x5B or 0x5C or >= 0xA0 and <= 0xA5) continue;
+            if (!DictationGesture.IgnoredKey(key) && Native.Held(key)) return true;
+        }
+        return false;
+    }
+    private bool RouteVideo(ShortcutHook from, int key, bool down, bool up)
+    {
+        lock (gate)
+        {
+            if (!enabled || hook != from || video is not { } binding) return false;
+            if (key != binding.VirtualKey)
+            {
+                if (down && !DictationGesture.IgnoredKey(key)) QueueVideo(videoGesture.Interrupt(key == 0x1B));
+                return false;
+            }
+            long at = Environment.TickCount64;
+            if (down)
+            {
+                if (Native.Held(key)) return !binding.IsModifierOnly && videoGesture.Captured;
+                if (videoGesture.DownNow) videoGesture.Reset(); // Missed release in another desktop.
+                bool clean = DictationGesture.Clean(binding, Native.Held) && !OtherInputHeld()
+                    && (key != 0xA5 || Native.StandardUsLayout());
+                if (videoGesture.Press(at, clean))
+                    _ = CheckHoldAsync(videoGesture, videoGesture.Generation, key);
+            }
+            if (up) QueueVideo(videoGesture.Release(at));
+            return false;
+        }
+    }
     /// The shortcut key is already down and its press is live, so this key down is auto-repeat that belongs to Sona.
     private bool LiveRepeat(ShortcutHook from) { lock (gate) return from == hook && gesture.Held && gesture.KeyDown; }
     public static string Label(Shortcut value)
@@ -134,6 +205,8 @@ internal sealed class HotkeyService : IDisposable
         private readonly bool allowSynthetic;
         private readonly HotkeyService owner;
         private readonly Native.HookProc proc; // Rooted for as long as the hook can call it.
+        private readonly Native.HookProc pointerProc;
+        private nint pointer;
         private static readonly Func<int, bool> Held = Native.Held;
         private readonly ManualResetEventSlim started = new();
         private readonly Thread thread;
@@ -148,6 +221,7 @@ internal sealed class HotkeyService : IDisposable
         {
             this.shortcut = shortcut; this.allowSynthetic = allowSynthetic; this.owner = owner;
             proc = Callback;
+            pointerProc = Pointer;
             thread = new Thread(Run) { IsBackground = true, Name = "Sona shortcut hook" };
         }
 
@@ -183,7 +257,7 @@ internal sealed class HotkeyService : IDisposable
             if (hook == 0) { startError = Marshal.GetLastWin32Error(); if (startError == 0) startError = -1; started.Set(); return; }
             lock (gate)
             {
-                if (disposed) { Native.UnhookWindowsHookEx(hook); hook = 0; started.Set(); return; }
+                if (disposed) { Uninstall(); started.Set(); return; }
                 threadId = GetCurrentThreadId();
             }
             started.Set();
@@ -198,22 +272,44 @@ internal sealed class HotkeyService : IDisposable
                 lock (gate) threadId = 0;
                 if (every != 0) KillTimer(0, every);
                 if (retry != 0) KillTimer(0, retry);
-                if (hook != 0) { Native.UnhookWindowsHookEx(hook); hook = 0; }
+                Uninstall();
             }
         }
 
-        private nint Install() => Native.SetWindowsHookEx(Native.WhKeyboardLl, proc, Native.GetModuleHandle(null), 0);
+        private nint Install()
+        {
+            var keyboard = Native.SetWindowsHookEx(Native.WhKeyboardLl, proc, Native.GetModuleHandle(null), 0);
+            if (keyboard != 0 && owner.video?.IsModifierOnly == true)
+            {
+                pointer = Native.SetWindowsHookEx(Native.WhMouseLl, pointerProc, Native.GetModuleHandle(null), 0);
+                if (pointer == 0) { Native.UnhookWindowsHookEx(keyboard); return 0; }
+            }
+            return keyboard;
+        }
+        private void Uninstall()
+        {
+            if (pointer != 0) Native.UnhookWindowsHookEx(pointer);
+            if (hook != 0) Native.UnhookWindowsHookEx(hook);
+            pointer = hook = 0;
+        }
+        // Disarm modifier-clicks and scrolling without reading coordinates.
+        private nint Pointer(int code, nint message, nint data)
+        {
+            if (code >= 0 && message.ToInt32() is 0x201 or 0x204 or 0x207 or 0x20A or 0x20B or 0x20E)
+                owner.RouteVideo(this, -1, true, false);
+            return Native.CallNextHookEx(pointer, code, message, data);
+        }
 
         // Never re-hook in the middle of a press: the release would arrive without its press and the gesture would be lost.
         private void RequestRearm()
         {
-            if (Native.AnyModifierHeld() || Native.Held(shortcut.VirtualKey))
+            if (Native.AnyModifierHeld() || Native.Held(shortcut.VirtualKey) || (owner.video is { } video && Native.Held(video.VirtualKey)))
             {
                 if (retry == 0) retry = SetTimer(0, 0, RetryMs, 0);
                 return;
             }
             if (retry != 0) { KillTimer(0, retry); retry = 0; }
-            if (hook != 0) Native.UnhookWindowsHookEx(hook);
+            Uninstall();
             owner.Rehooked(this);
             hook = Install();
             // A failed install is retried on the next request; the minute timer keeps requesting.
@@ -226,6 +322,7 @@ internal sealed class HotkeyService : IDisposable
                 int message = wParam.ToInt32(), pressed = Marshal.ReadInt32(data);
                 bool down = message is Native.WmKeydown or Native.WmSyskeydown;
                 bool up = message is Native.WmKeyup or Native.WmSyskeyup;
+                if (owner.video != null && owner.RouteVideo(this, pressed, down, up)) return 1;
                 // Only key downs of other keys count: a chord's modifiers come up in any order at the end of a hold.
                 // Volume, media and launch keys never count: on the Mac they are not key presses at all.
                 if (pressed != shortcut.VirtualKey) { if (down && !DictationGesture.IgnoredKey(pressed)) owner.Route(this, Step.OtherKey, 0, false); }

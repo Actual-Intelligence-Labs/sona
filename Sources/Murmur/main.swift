@@ -263,6 +263,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.state = state
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        state?.stopVideo()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         state?.reopen()
         return false

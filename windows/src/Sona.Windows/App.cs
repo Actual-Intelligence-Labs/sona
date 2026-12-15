@@ -11,7 +11,7 @@ using Forms = System.Windows.Forms;
 
 namespace Sona.Windows;
 
-internal sealed class App : Application
+internal sealed partial class App : Application
 {
     private readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sona");
     private string ConfigPath => Path.Combine(data, "settings.json");
@@ -125,6 +125,7 @@ internal sealed class App : Application
             // About takes focus, so like Settings it waits for the dictation to end.
             About: () => Dispatcher.Invoke(() => { if (busy) Notify("Finish or cancel this dictation before opening About."); else AboutWindow.Open(); }),
             Quit: () => Dispatcher.InvokeAsync(QuitAsync)));
+        SetupVideoMenu(menu);
         var menuTheme = TrayMenu.FollowTheme(menu);
         Exit += (_, _) => menuTheme.Dispose();
         tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => { menu.Close(); Dispatcher.Invoke(OpenSettings); };
@@ -135,6 +136,7 @@ internal sealed class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { if (e.ExceptionObject is Exception error) Log("fatal", error); };
         TaskScheduler.UnobservedTaskException += (_, e) => { Log("task", e.Exception); e.SetObserved(); };
         hotkey = new HotkeyService();
+        hotkey.Video += HandleVideo;
         hotkey.Gesture += async (gesture, at) => { try { await OnGestureAsync(gesture, at); } catch (Exception e) { Recover("shortcut", e); } };
         // The shortcut's keyboard hook is re-armed after an unlock or a resume, when Windows is most likely to have dropped it.
         SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -207,8 +209,14 @@ internal sealed class App : Application
     private void ResumeShortcut()
     {
         if (!ready || preferences != null || busy) return;
-        try { hotkey?.Configure(settings.Shortcut); }
-        catch (Exception e) { Notify(e.Message); }
+        try { hotkey?.ConfigureShortcuts(settings.Shortcut, settings.VideoShortcut, settings.VideoHold); }
+        catch (Exception e)
+        {
+            // A video combination reserved by another program must not disable dictation.
+            try { hotkey?.Configure(settings.Shortcut); }
+            catch (Exception primary) { Notify(primary.Message); return; }
+            Notify(e.Message);
+        }
     }
     private void OpenSettings() => OpenSettings(null);
     private void OpenSettings(string? notice)
@@ -223,7 +231,7 @@ internal sealed class App : Application
     private async Task ApplySettingsAsync(AppSettings next, string provider, string model, string[] vocabulary, Snippet[] snippets, IProgress<double> progress, CancellationToken cancellation)
     {
         // Verify availability while the settings window owns focus, then disable until setup finishes.
-        hotkey!.Configure(next.Shortcut); hotkey.Disable();
+        hotkey!.ConfigureShortcuts(next.Shortcut, next.VideoShortcut, next.VideoHold); hotkey.Disable();
         StopLearning();
         var speech = SpeechModels.For(next.Language);
         await new VerifiedDownloader(http).DownloadAsync(ModelPath(speech), speech.Download, progress, cancellation);
@@ -300,6 +308,7 @@ internal sealed class App : Application
     // that stops a latched dictation finishes it, and another key struck during the starting hold throws it away.
     private async Task OnGestureAsync(DictationGestureEvent gesture, long at)
     {
+        if (videoOperation != null) return;
         switch (gesture)
         {
             case DictationGestureEvent.Begin:
@@ -414,6 +423,12 @@ internal sealed class App : Application
     }
     private async Task CancelAsync()
     {
+        if (videoOperation != null)
+        {
+            videoOperation.Cancel();
+            if (videoTask != null) await videoTask;
+            return;
+        }
         StopLearning();
         if (busy) cancelledSession = session;
         operation?.Cancel();
@@ -504,10 +519,14 @@ internal sealed class App : Application
     private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
     {
         if (e.Reason == SessionSwitchReason.SessionUnlock) hotkey?.Rearm();
+        else if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect
+                 or SessionSwitchReason.RemoteDisconnect or SessionSwitchReason.SessionLogoff)
+            Dispatcher.BeginInvoke(() => videoOperation?.Cancel());
     }
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Resume) hotkey?.Rearm();
+        if (e.Mode == PowerModes.Suspend) Dispatcher.BeginInvoke(() => videoOperation?.Cancel());
     }
     private static readonly object LogGate = new();
     private static int logEntries;
@@ -595,7 +614,7 @@ internal sealed class App : Application
     }
     private async Task QuitAsync()
     {
-        quitting = true; hotkey?.Disable(); cohereDownload?.Cancel(); await CancelAsync();
+        quitting = true; videoPurge.Stop(); hotkey?.Disable(); cohereDownload?.Cancel(); await CancelAsync();
         SystemEvents.SessionSwitch -= OnSessionSwitch; SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         // Native inference receives cancellation. Do not dispose Whisper's factory while a call is active.
         transcriber.StopCohere();

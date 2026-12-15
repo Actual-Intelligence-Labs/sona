@@ -2,9 +2,13 @@ import CoreGraphics
 import AppKit
 import Foundation
 
-/// Watches only the configured gesture. Keyboard content is never retained.
+/// Watches the two configured gestures in one tap. Keyboard content is never retained.
 final class HotKeyMonitor {
     private let router: HotKeyRouter
+    private var video: VideoGesture
+    private let onVideo: (Trigger.Action) -> Void
+    private var holdCheck: DispatchWorkItem?
+
     private let stateLock = NSLock()
     private var generation: UInt64 = 0
     private let handler: (HotKeyEvent, HotKeyTiming) -> Bool
@@ -13,9 +17,14 @@ final class HotKeyMonitor {
     private var tapThread: Thread?
     private var tapRunLoop: CFRunLoop?
 
-    init(binding: HotKeyBinding = HotKeyBinding("right-command")!, handler: @escaping (HotKeyEvent, HotKeyTiming) -> Bool) {
+    init(binding: HotKeyBinding = HotKeyBinding("right-command")!,
+         videoKey: VideoKey? = nil, holdVideo: Bool = false,
+         onVideo: @escaping (Trigger.Action) -> Void = { _ in },
+         handler: @escaping (HotKeyEvent, HotKeyTiming) -> Bool) {
         router = HotKeyRouter(binding: binding, threshold: NSEvent.doubleClickInterval)
         self.handler = handler
+        self.video = VideoGesture(key: videoKey.flatMap { $0.conflicts(with: binding) ? nil : $0 }, hold: holdVideo)
+        self.onVideo = onVideo
     }
 
     // MARK: - Lifecycle
@@ -27,8 +36,13 @@ final class HotKeyMonitor {
     func start() -> Bool {
         guard tap == nil else { return true }
 
-        let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+        var mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
             | CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+        if video.key != nil {
+            for type in [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .leftMouseDragged, .rightMouseDragged] {
+                mask |= CGEventMask(1 << type.rawValue)
+            }
+        }
         let context = Unmanaged.passUnretained(self).toOpaque()
 
         guard let tap = CGEvent.tapCreate(
@@ -50,6 +64,7 @@ final class HotKeyMonitor {
                         monitor.resetGesture()
                         DispatchQueue.main.async { [weak monitor] in
                             _ = monitor?.handler(.discard, HotKeyTiming())
+                            monitor?.onVideo(.cancel)
                         }
                     }
                     if let refcon,
@@ -115,18 +130,55 @@ final class HotKeyMonitor {
     }
 
     func resetGesture() {
-        stateLock.lock(); generation &+= 1; router.reset(); stateLock.unlock()
+        stateLock.lock(); generation &+= 1; router.reset()
+        holdCheck?.cancel(); holdCheck = nil; video.reset()
+        stateLock.unlock()
     }
 
     private func handle(_ event: CGEvent, type: CGEventType) -> Bool {
         stateLock.lock()
         let epoch = generation
-        let result = router.route(type: type, code: event.getIntegerValueField(.keyboardEventKeycode),
-                                  flags: event.flags, repeatKey: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+        let keyboard = type == .keyDown || type == .keyUp || type == .flagsChanged
+        let code = keyboard ? event.getIntegerValueField(.keyboardEventKeycode) : -1
+        let repeatKey = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        if video.key != nil {
+            let action = video.route(type: type, code: code, flags: event.flags,
+                                     at: ProcessInfo.processInfo.systemUptime, keysDown: router.hasHeldKeys, repeatKey: repeatKey)
+            if video.schedule {
+                holdCheck?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.stateLock.lock()
+                    defer { self.stateLock.unlock() }
+                    guard self.generation == epoch, let key = self.video.key,
+                          CGEventSource.keyState(key.binding.isModifier ? .combinedSessionState : .hidSystemState,
+                                                 key: CGKeyCode(key.code)) else { return }
+                    self.enqueueVideo(self.video.tick(at: ProcessInfo.processInfo.systemUptime), epoch: epoch)
+                }
+                holdCheck = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+            }
+            enqueueVideo(action, epoch: epoch)
+        }
+        guard keyboard else { stateLock.unlock(); return false }
+        // Feed even consumed video keys through the dictation router so its
+        // held-key bookkeeping disarms unrelated modifier gestures correctly.
+        let videoConsumed = video.consumed
+        let result = router.route(type: type, code: code,
+                                  flags: event.flags, repeatKey: repeatKey,
                                   time: ProcessInfo.processInfo.systemUptime)
         enqueue(result, epoch: epoch)
         stateLock.unlock()
-        return result.consumed
+        return videoConsumed || result.consumed
+    }
+
+    private func enqueueVideo(_ action: Trigger.Action, epoch: UInt64) {
+        guard action != .none else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock(); let current = self.generation == epoch; self.stateLock.unlock()
+            if current { self.onVideo(action) }
+        }
     }
 
     /// Enqueued while locked so physical presses and releases retain their

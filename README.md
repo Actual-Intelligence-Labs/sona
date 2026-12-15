@@ -36,7 +36,7 @@ For an assistant or scripted installation, specify your choices:
 # Completely local: --hotkey f8 --provider none
 ```
 
-The installer builds and installs `/Applications/Sona.app`, prepares a checksum-verified private Node runtime, and downloads Apple's speech assets if missing. When your Mac's language is English, Sona downloads its speech model on first launch, once from Hugging Face, pinned to one version and checked against fixed SHA-256 hashes. Macs with 32 GB of memory or more use Cohere Transcribe 2.0 (about 2.4 GB); other Macs use Parakeet Ultra (about 630 MB), which also stands in on the larger Macs while the bigger model downloads. Cohere never downloads over a phone's hotspot, and a download that is cut off continues where it stopped. Speech stays on your Mac. Cohere transcribes long dictations while you talk. Apple's on-device engine serves until a model is ready and is the backup if one fails. Other languages use Apple's engine, and no model is downloaded. To choose yourself, add `"engine": "cohere"`, `"parakeet"` or `"apple"` to the config. It creates a local signing identity so updates preserve your Accessibility grant. Keychain may ask to let `codesign` use that identity. Grant **Microphone** and **Accessibility** when macOS asks. Sona does not request Input Monitoring. A missing Command Line Tools installation opens Apple's installer; finish it and rerun Sona's installer.
+The installer builds and installs `/Applications/Sona.app`, prepares a checksum-verified private Node runtime, and downloads Apple's speech assets if missing. When your Mac's language is English, Sona downloads its speech model on first launch, once from Hugging Face, pinned to one version and checked against fixed SHA-256 hashes. Macs with 32 GB of memory or more use Cohere Transcribe 2.0 (about 2.4 GB); other Macs use Parakeet Ultra (about 630 MB), which also stands in on the larger Macs while the bigger model downloads. Cohere never downloads over a phone's hotspot, and a download that is cut off continues where it stopped. Ordinary dictation is transcribed on your Mac. Cohere transcribes long dictations while you talk. Apple's on-device engine serves until a model is ready and is the backup if one fails. Other languages use Apple's engine, and no model is downloaded. To choose yourself, add `"engine": "cohere"`, `"parakeet"` or `"apple"` to the config. It creates a local signing identity so updates preserve your Accessibility grant. Keychain may ask to let `codesign` use that identity. Grant **Microphone** and **Accessibility** when macOS asks. Sona does not request Input Monitoring. A missing Command Line Tools installation opens Apple's installer; finish it and rerun Sona's installer.
 
 ### Windows
 
@@ -80,7 +80,23 @@ The Mac recording and loading panel appears over regular desktops, other apps in
 
 If the Mac menu icon is missing or obscured, open Sona from Applications again to restore its visibility and open the existing menu, including Copy pending text and Quit. macOS can still obscure an icon when the menu bar is full. The recording panel uses a visible position on the active display if its menu anchor is unavailable or offscreen.
 
-Sona now has **one dictation shortcut**. The second shortcut, selected-text instruction mode, screen questions and Assistant model settings have been removed. Old second-shortcut settings are ignored. Option keeps its normal keyboard behavior unless you deliberately choose it as your sole dictation shortcut. To replace selected text, dictate the replacement words directly.
+### Video prompts on Mac and Windows
+
+Video is off until you choose a separate shortcut. Ordinary dictation keeps its own key.
+
+**Windows 11 x64** — Open **Sona → Settings → Video prompts → Choose a video shortcut…**. Press an available key such as **F8** or a combination such as **Ctrl + Shift + K**, then save. Enable desktop camera and microphone access in Windows privacy settings. You can choose hold-to-record, add a personal example, review locally before pasting or turn video off in the same section. Windows marks approximate motion times by comparing preview frames locally.
+
+**Mac** — Open **Sona → Video prompts → Choose video hotkey…**, record a shortcut such as **Control + Option + Space** or **F8**, then save it. You can also pick a preset such as **Right Option** directly in the menu.
+
+**Recording** — Click in a prompt box and tap the shortcut. On first use, grant Camera and Microphone access if requested, then tap again. Wait for the chime and the live view before speaking. The same figure turns blue. Keep your hands in the preview and tap the key again to finish. Escape during capture discards the clip. The limit is three minutes. Windows also limits the file to 90 MB.
+
+When you stop, Sona checks the prompt box again, pastes a short instruction followed by the MP4 and leaves Send to you. In the Codex desktop app it also includes the local path so the assistant can open the clip if the attachment is missing. The receiving app may upload the movie when attached. Verify the attachment before sending. Text-only models cannot interpret voice or movements. The instruction asks the assistant to use the original sound, align visible gestures with words, and revisit fast movements. Timing hints are approximate. For a concrete demonstration, say “space the two cards this far apart” as you hold your hands apart, then change the spacing with the same words.
+
+If the destination changed on Windows, focus the prompt box and choose **Video prompts → Paste last video prompt** from the tray. Use **Copy video file** if the instructions were already pasted. You can watch or delete the last clip there, too.
+
+On Mac, use **Video prompts** in Sona’s menu to change keys, switch to hold, turn video off, review before sharing or add a personal example. Choose **Local path and instructions** only for an assistant with permission to open files on this Mac. Keep the prompt focused while the clip finishes. To retry after switching windows, click the destination and choose **Paste last video**. If the prompt already has the instructions, choose **Paste video only**. For a text-only destination, **Copy transcript** is available when local speech recognition finishes in time. Sona cannot verify that the destination accepted the movie.
+
+There is no screen capture. The retired screen Assistant settings are ignored. See [Privacy](PRIVACY.md) for retention and sharing.
 
 ## Words and saved phrases
 
@@ -123,6 +139,7 @@ Sona keeps recordings, transcripts, selected text and unsaved setup suggestions 
 ```sh
 swift build -c release
 bash scripts/test-hotkeys.sh
+bash scripts/test-video.sh
 bash scripts/test-assistant-panel-placement.sh
 bash scripts/test-cues.sh
 bash scripts/test-session-recovery.sh

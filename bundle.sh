@@ -64,11 +64,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key><string>Sona.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.4.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleVersion</key><string>7</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSCameraUsageDescription</key>
+  <string>Sona records your face and hand gestures with your voice when you use the video shortcut. The receiving app may upload the movie when pasted.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Sona records when you invoke your chosen shortcut, transcribes on this Mac, and inserts your dictation into your text field.</string>
+  <string>Sona uses your microphone for local dictation and for video prompts you record with your video shortcut.</string>
 </dict>
 </plist>
 PLIST

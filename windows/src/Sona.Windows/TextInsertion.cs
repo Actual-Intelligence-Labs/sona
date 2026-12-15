@@ -137,7 +137,7 @@ internal static class TextInsertion
         catch (Exception e) when (e is not OutOfMemoryException) { }
         finally { clipboard.Dispose(); }
     }
-    private static readonly TimeSpan SnapshotDeadline = TimeSpan.FromMilliseconds(1000), SetDeadline = TimeSpan.FromMilliseconds(1500), RestoreDeadline = TimeSpan.FromMilliseconds(2000);
+    internal static readonly TimeSpan SnapshotDeadline = TimeSpan.FromMilliseconds(1000), SetDeadline = TimeSpan.FromMilliseconds(1500), RestoreDeadline = TimeSpan.FromMilliseconds(2000);
 }
 
 /// One paste's clipboard work on its own STA thread with a WPF dispatcher (OLE needs a pumping STA).
@@ -201,15 +201,30 @@ internal sealed class ClipboardSession : IDisposable
     /// Restores an earlier paste's snapshot of the user's clipboard instead of taking a new one.
     public Task AdoptAsync(IDataObject? snapshot) => dispatcher.InvokeAsync(() => { previous = snapshot; }).Task;
 
-    public Task<bool> SetAsync(string text) => dispatcher.InvokeAsync(() =>
+    internal static DataObject Payload(string value, bool file)
+    {
+        var payload = new DataObject();
+        if (file)
+        {
+            // CF_HDROP, as for a file copied in Explorer. Offer Copy, never Move.
+            payload.SetFileDropList(new System.Collections.Specialized.StringCollection { value });
+            payload.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1)));
+        }
+        else payload.SetText(value, TextDataFormat.UnicodeText);
+        // Prevent these transient payloads from roaming or appearing in clipboard history.
+        payload.SetData("CanIncludeInClipboardHistory", new MemoryStream(BitConverter.GetBytes(0)));
+        payload.SetData("CanUploadToCloudClipboard", new MemoryStream(BitConverter.GetBytes(0)));
+        return payload;
+    }
+
+    public Task<bool> SetAsync(string text, bool file = false, uint? expected = null,
+        CancellationToken token = default) => dispatcher.InvokeAsync(() =>
     {
         try
         {
-            var payload = new DataObject();
-            payload.SetText(text, TextDataFormat.UnicodeText);
-            // Prevent this transient payload from roaming or being included in clipboard history.
-            payload.SetData("CanIncludeInClipboardHistory", new MemoryStream(BitConverter.GetBytes(0)));
-            payload.SetData("CanUploadToCloudClipboard", new MemoryStream(BitConverter.GetBytes(0)));
+            var payload = Payload(text, file);
+            if (token.IsCancellationRequested || (expected.HasValue &&
+                !InsertionPolicy.MayRestoreClipboard(expected.Value, Native.GetClipboardSequenceNumber()))) return false;
             Clipboard.SetDataObject(payload, true);
             changed = true;
             ours = Native.GetClipboardSequenceNumber();

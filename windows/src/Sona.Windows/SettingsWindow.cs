@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Windows.Data;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -19,9 +20,19 @@ internal sealed class SettingsWindow : Window
     private readonly ObservableCollection<SnippetRow> snippets = new();
     private readonly DataGrid snippetGrid = new() { Height = 190, AutoGenerateColumns = false, CanUserAddRows = true, CanUserDeleteRows = true };
     private readonly Func<string, CancellationToken, Task<BridgeReply>> assist;
-    private bool capturing;
-    private bool chordCaptured;
+    private Button? capturing;
+    private int? pendingModifier;
     private readonly Button shortcutButton = new();
+    private readonly TextBlock shortcutFeedback = Description("");
+    private Shortcut? selectedVideoShortcut;
+    private readonly Expander videoSection = new() { Margin = new Thickness(0, 4, 0, 8), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly Button videoButton = new();
+    private readonly Button videoOff = new() { Content = "Turn off", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(8, 0, 0, 0) };
+    private readonly TextBlock videoFeedback = Description("");
+    private readonly CheckBox videoHold = new() { Content = "Hold to record and release to finish" };
+    private readonly CheckBox videoTiming = new() { Content = "Mark motion in the video", Margin = new Thickness(0, 6, 0, 0) };
+    private readonly ComboBox videoDelivery = new();
+    private readonly TextBox videoReference = new() { MaxLength = AppSettings.VideoReferenceLimit, TextWrapping = TextWrapping.Wrap, MinHeight = 46 };
     private readonly CheckBox cleanup = new() { Content = "Use my existing AI account for cleanup" };
     private readonly CheckBox login = new() { Content = "Open Sona when I sign in" };
     private readonly ComboBox devices = new();
@@ -51,12 +62,11 @@ internal sealed class SettingsWindow : Window
         Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         stack.Children.Add(new TextBlock { Text = "Your voice. Your shortcut.", FontSize = 27, FontWeight = FontWeights.SemiBold });
         stack.Children.Add(Description("Tap to start, tap again to finish. Or hold to talk. Sona transcribes on this PC and pastes only if the original text field still has focus."));
-        Label(stack, "Keyboard shortcut");
-        shortcutButton.Content = HotkeyService.Label(selectedShortcut); shortcutButton.Padding = new Thickness(14, 9, 14, 9);
-        shortcutButton.Click += (_, _) => { capturing = true; chordCaptured = false; shortcutButton.Content = "Press a key or chord…"; shortcutButton.Focus(); };
-        shortcutButton.PreviewKeyDown += CaptureDown; shortcutButton.PreviewKeyUp += CaptureUp;
-        stack.Children.Add(shortcutButton);
-        stack.Children.Add(Description("Click to choose a single key or chord. A bare letter is reserved while Sona runs. A modifier works alone; using it in a normal shortcut cancels that dictation. F12 and Windows-only keys are reserved."));
+        Label(stack, "Dictation shortcut");
+        SetupPicker(shortcutButton, shortcutFeedback);
+        stack.Children.Add(shortcutButton); stack.Children.Add(shortcutFeedback);
+        stack.Children.Add(Description("Choose a single key or chord. A bare letter is reserved while Sona runs. A modifier works alone. Using it in a normal shortcut cancels that dictation. F12 and the Windows key alone are reserved."));
+        AddVideoSection(stack);
         Label(stack, "Microphone"); devices.Items.Add(new DeviceOption(null, "Windows default communications microphone"));
         try { foreach (var d in AudioRecorder.Devices()) devices.Items.Add(new DeviceOption(d.Id, d.Name)); }
         catch { status.Text = "No microphone is available. Check Windows sound and privacy settings."; }
@@ -152,7 +162,7 @@ internal sealed class SettingsWindow : Window
         Label(stack, "Node executable (optional override)"); node.Text = settings.NodePath ?? ""; stack.Children.Add(node);
         stack.Children.Add(Description("The installer includes Node for the shared cleanup bridge. An existing Node 20+ installation can also be used; Gemini CLI requires Node 24+."));
         login.IsChecked = settings.StartAtLogin; login.Margin = new Thickness(0, 12, 0, 10); stack.Children.Add(login);
-        stack.Children.Add(Description("Setup downloads the verified Whisper base model for your language, about 148 MB: English-only for English, multilingual otherwise. For English, Save then downloads Cohere Transcribe in the background, about 528 MB; dictation keeps using Whisper until it is verified. Switching between English and another language downloads the other model once. Models stay in your local Sona folder. Sona keeps recordings and the last transcript in memory. Selected AI providers have their own retention policies."));
+        stack.Children.Add(Description("Setup downloads the verified Whisper base model for your language, about 148 MB. English uses the English-only model. Other languages use the multilingual model. For English, Save also downloads Cohere Transcribe in the background, about 528 MB. Dictation keeps using Whisper until verification finishes. Switching between English and another language downloads the other model once. Models stay in your local Sona folder. Sona keeps dictation audio and the last transcript in memory. Selected AI providers have their own retention policies."));
         stack.Children.Add(progress); stack.Children.Add(status); stack.Children.Add(save);
         var cancelSetup = new Button { Content = "Cancel setup download", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
         cancelSetup.Click += (_, _) => setupCancellation?.Cancel(); stack.Children.Add(cancelSetup);
@@ -163,40 +173,148 @@ internal sealed class SettingsWindow : Window
     }
     private static TextBlock Description(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = new SolidColorBrush(Color.FromRgb(82, 91, 107)), Margin = new Thickness(0, 7, 0, 10) };
     private static void Label(Panel panel, string text) => panel.Children.Add(new TextBlock { Text = text, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 13, 0, 6) });
+    private void AddVideoSection(Panel stack)
+    {
+        selectedVideoShortcut = current.VideoShortcut;
+        var body = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
+        videoSection.Content = body;
+        stack.Children.Add(videoSection);
+        body.Children.Add(Description("Choose a separate shortcut for your camera and microphone. Tap to start and tap again to finish. Sona saves the MP4 on this PC and checks for clips older than 24 hours to delete."));
+        Label(body, "Video shortcut");
+        SetupPicker(videoButton, videoFeedback);
+        var keys = new Grid();
+        keys.ColumnDefinitions.Add(new ColumnDefinition());
+        keys.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(videoOff, 1);
+        keys.Children.Add(videoButton); keys.Children.Add(videoOff);
+        AutomationProperties.SetName(videoOff, "Turn off the video shortcut");
+        videoOff.Click += (_, _) =>
+        {
+            selectedVideoShortcut = null;
+            EndCapture(videoButton, "Save to turn off video prompts.");
+            videoButton.Focus();
+        };
+        body.Children.Add(keys); body.Children.Add(videoFeedback);
+        body.Children.Add(Description("Try F8, Ctrl + Shift + K, or a single Ctrl, Alt or Shift key that dictation doesn’t use. Press Esc to cancel your choice."));
+        videoHold.IsChecked = current.VideoHold;
+        body.Children.Add(videoHold);
+        videoTiming.IsChecked = current.VideoTiming;
+        body.Children.Add(videoTiming);
+        body.Children.Add(Description("Sona can compare frames on this PC and add approximate motion timestamps to the prompt."));
+        Label(body, "When recording ends");
+        AutomationProperties.SetName(videoDelivery, "Video delivery");
+        videoDelivery.Items.Add("Paste video and instructions");
+        videoDelivery.Items.Add("Paste local path and instructions");
+        videoDelivery.Items.Add("Review before pasting");
+        videoDelivery.SelectedIndex = current.VideoReview ? 2 : current.VideoLocalPath ? 1 : 0;
+        body.Children.Add(videoDelivery);
+        body.Children.Add(Description("Apps may upload a video on paste. Choose review to keep the clip local until you share it. Local paths work only with assistants that can open files on this PC. Codex also gets the path as a backup with the video. It may include your Windows account name."));
+        Label(body, $"Personal example (optional, up to {AppSettings.VideoReferenceLimit} characters)");
+        AutomationProperties.SetName(videoReference, "Personal example for interpreting gestures and tone");
+        videoReference.Text = current.VideoReference;
+        body.Children.Add(videoReference);
+        body.Children.Add(Description("Sona includes this example in each video prompt. For example, “When I spread my hands, I mean the gap between items.”"));
+        var camera = new Button { Content = "Open camera privacy settings", HorizontalAlignment = HorizontalAlignment.Left };
+        camera.Click += (_, _) => Process.Start(new ProcessStartInfo("ms-settings:privacy-webcam") { UseShellExecute = true });
+        body.Children.Add(camera);
+        RefreshPickers();
+    }
+    private void SetupPicker(Button button, TextBlock feedback)
+    {
+        button.Padding = new Thickness(14, 9, 14, 9);
+        feedback.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
+        button.Click += (_, _) =>
+        {
+            if (preparing) return;
+            capturing = button;
+            pendingModifier = null;
+            feedback.Visibility = Visibility.Collapsed;
+            button.Content = "Press a key or chord…";
+            AutomationProperties.SetName(button, "Press a key or chord, or Escape to cancel");
+            button.Focus();
+        };
+        button.PreviewKeyDown += CaptureDown; button.PreviewKeyUp += CaptureUp;
+        button.LostKeyboardFocus += (_, _) => { if (capturing == button) EndCapture(button); };
+    }
+    private void RefreshPickers()
+    {
+        shortcutButton.Content = HotkeyService.Label(selectedShortcut);
+        AutomationProperties.SetName(shortcutButton, $"Choose dictation shortcut, currently {shortcutButton.Content}");
+        string label = selectedVideoShortcut is { } key ? HotkeyService.Label(key) : "Off";
+        videoSection.Header = $"Video prompts · {label}";
+        videoButton.Content = selectedVideoShortcut == null ? "Choose a video shortcut…" : label;
+        AutomationProperties.SetName(videoButton, $"Choose video shortcut, currently {label}");
+        videoOff.IsEnabled = selectedVideoShortcut != null;
+    }
+    private void EndCapture(Button button, string message = "")
+    {
+        capturing = null;
+        pendingModifier = null;
+        RefreshPickers();
+        var feedback = button == videoButton ? videoFeedback : shortcutFeedback;
+        feedback.Text = message;
+        feedback.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
     private void CaptureDown(object sender, KeyEventArgs e)
     {
-        if (!capturing) return;
-        e.Handled = true; if (e.IsRepeat) return;
+        if (capturing == null || capturing != sender) return;
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key == Key.Tab && Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift) { EndCapture(capturing); return; }
+        e.Handled = true; if (e.IsRepeat) return;
+        if (key == Key.Escape) { EndCapture(capturing); return; }
         int vk = KeyInterop.VirtualKeyFromKey(key);
-        if (vk is >= 0xA0 and <= 0xA5 || vk is 0x5B or 0x5C) return;
+        if (capturing == videoButton && vk == 0xA5 && !Native.StandardUsLayout())
+        {
+            EndCapture(videoButton, "Right Alt may be AltGr on this keyboard. Choose a different key.");
+            return;
+        }
+        if (vk is >= 0xA0 and <= 0xA5 || vk is 0x5B or 0x5C)
+        {
+            pendingModifier = pendingModifier == null ? vk : -1;
+            return;
+        }
         uint modifiers = 0;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) modifiers |= 2;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) modifiers |= 1;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) modifiers |= 4;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Windows)) modifiers |= 8;
-        chordCaptured = true; Choose(new Shortcut(vk, modifiers));
+        Choose(capturing, new Shortcut(vk, modifiers));
     }
     private void CaptureUp(object sender, KeyEventArgs e)
     {
-        if (!capturing) return;
+        if (capturing == null || capturing != sender) return;
         e.Handled = true;
         int vk = KeyInterop.VirtualKeyFromKey(e.Key == Key.System ? e.SystemKey : e.Key);
-        if (!chordCaptured && vk is >= 0xA0 and <= 0xA5) Choose(new Shortcut(vk, 0));
+        if (pendingModifier == vk && vk is >= 0xA0 and <= 0xA5) Choose(capturing, new Shortcut(vk, 0));
+        else if (pendingModifier != null && Keyboard.Modifiers == ModifierKeys.None)
+            EndCapture(capturing, "Choose one modifier alone or add a regular key to the chord.");
     }
-    private void Choose(Shortcut value)
+    private void Choose(Button button, Shortcut value)
     {
-        capturing = false;
-        if (!value.IsValid) { status.Text = "That key is reserved. Choose another shortcut."; shortcutButton.Content = HotkeyService.Label(selectedShortcut); return; }
-        selectedShortcut = value; shortcutButton.Content = HotkeyService.Label(value);
-        status.Text = "Shortcut ready. Save to activate it.";
+        bool video = button == videoButton;
+        if (!value.IsValid) { EndCapture(button, "That key is reserved. Choose another shortcut."); return; }
+        if ((video ? selectedShortcut : selectedVideoShortcut) is { } other && ShortcutPolicy.Conflicts(value, other))
+        {
+            EndCapture(button, $"This overlaps with {HotkeyService.Label(other)}. Choose another shortcut or change the other one first.");
+            return;
+        }
+        if (video && !ShortcutPolicy.VideoAllowed(value, selectedShortcut))
+        {
+            EndCapture(button, "Choose a function key, one modifier, or a chord that leaves normal typing and editing available.");
+            return;
+        }
+        if (video) selectedVideoShortcut = value;
+        else selectedShortcut = value;
+        EndCapture(button, "Shortcut ready. Save to activate it.");
     }
     private async Task SaveAsync()
     {
         if (preparing) return;
         if (configReadFailed) { status.Text = "The existing configuration was not fully read. Correct it with Open AI configuration and reopen Settings. Nothing has been saved."; return; }
         assistanceCancellation?.Cancel();
-        preparing = true; save.IsEnabled = false; capturing = false;
+        if (capturing != null) EndCapture(capturing);
+        preparing = true; save.IsEnabled = false;
         setupCancellation = new CancellationTokenSource();
         status.Text = "Preparing local speech recognition…";
         try
@@ -204,6 +322,9 @@ internal sealed class SettingsWindow : Window
             var next = current with
             {
                 SetupComplete = true, Shortcut = selectedShortcut, AutoAddToDictionary = autoAdd.IsChecked == true, CleanupEnabled = cleanup.IsChecked == true,
+                VideoShortcut = selectedVideoShortcut, VideoHold = videoHold.IsChecked == true, VideoTiming = videoTiming.IsChecked == true,
+                VideoReview = videoDelivery.SelectedIndex == 2, VideoLocalPath = videoDelivery.SelectedIndex == 1,
+                VideoReference = videoReference.Text,
                 MicrophoneId = (devices.SelectedItem as DeviceOption)?.Id, Language = language.SelectedItem as string ?? AppSettings.DefaultLanguage,
                 NodePath = node.Text, StartAtLogin = login.IsChecked == true
             };

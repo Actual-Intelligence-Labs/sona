@@ -36,8 +36,14 @@ On actual Windows 11 hardware also test:
 
 The current Mac cannot verify physical microphone capture, Windows UIA timing, keyboard layout/AltGr behavior, elevated target apps, or these native interaction checks.
 
-## Dictation-only native gate
+## Video prompts
+
+1. On a clean install and after an upgrade from an old command binding, verify video stays off. Choose a separate key, save, relaunch and check that only the selected key works. Try ordinary typing, modifier-clicks, AltGr and switching layouts. Turn video off again and confirm dictation still works.
+2. Test tap and hold separately. Verify the blue figure, live framing, elapsed time, chimes and focus. Play the MP4 to check 720p video, synchronized original audio and fast hand movements. Test denied access, a busy camera, a mid-recording disconnect, Escape, sleep, session lock, quit and the duration limit. Check that canceled clips are discarded and the camera indicator turns off.
+3. In a file-capable prompt, verify both instructions and the attachment appear without submitting. Change fields between the two pastes, copy another value, and try a password field. Check that no clip reaches a different field and the new clipboard survives. Verify review, retry, local path, optional timestamps, personal example, deletion and expiry.
+
+## Dictation and retired commands
 
 The strict report now requires `assistant_runtime_excluded`, `single_shortcut_api`, `retired_command_chord_inert`, `retired_right_alt_tap_inert`, `retired_right_alt_hold_inert`, `left_alt_does_not_invoke`, `dictation_modifier_tap_still_works`, `dictation_second_tap_finishes`, `dictation_modifier_hold_finishes`, `dictation_other_key_discards_hold`, `dictation_chord_hold_finishes` and `dictation_chord_repeat_swallowed` (a held chord key's auto-repeat never reaches the focused app; another key does). The app assembly must omit the Assistant settings window, answer panel and screen-capture worker. Obsolete `--assistant-context`, `--assistant-context-test` and `--assistant-action` launches must exit without running a worker.
 
-Old selection helper tests remain to protect shared insertion primitives and correction learning. They do not expose a command mode or second shortcut. No screenshot or conversation tests are required because those runtime features are removed.
+Old selection helper tests remain to protect shared insertion primitives and correction learning. They do not expose a command mode or command shortcut. No screenshot or conversation tests are required because those runtime features are removed.

@@ -22,6 +22,7 @@ final class HotKeyRouter {
     private var latched = false
     private var stopping = false
     private var heldKeys: Set<Int64> = []
+    var hasHeldKeys: Bool { !heldKeys.isEmpty }
     let threshold: Double
 
     init(binding: HotKeyBinding, threshold: Double = 0.5) {

@@ -23,6 +23,7 @@ if (args.Length > 0 && args[0] == "--child")
 }
 int tests = 0;
 void Check(bool value, string name) { tests++; if (!value) throw new Exception("FAIL: " + name); Console.WriteLine("PASS " + name); }
+VideoTests.Run(Check);
 // The Mac's gesture cases (Tests/HotKeyTests.swift), one dictation key for modifiers and chords alike.
 const DictationGestureEvent None = DictationGestureEvent.None, Begin = DictationGestureEvent.Begin, Commit = DictationGestureEvent.Commit,
     Latch = DictationGestureEvent.Latch, Unlatch = DictationGestureEvent.Unlatch, Discard = DictationGestureEvent.Discard;
@@ -121,7 +122,26 @@ Check(InsertionPolicy.MayRestoreClipboard(10, 10) && !InsertionPolicy.MayRestore
 Check(ShortcutPolicy.RightAltCommandAllowed(0x04090409), "right Alt command supported layout");
 Check(!ShortcutPolicy.RightAltCommandAllowed(0x04070407) && !ShortcutPolicy.RightAltCommandAllowed(0xF0010409), "AltGr and US-International are never reinterpreted");
 Check(!new AppSettings().AutoAddToDictionary, "correction observation defaults off");
-Check(typeof(AppSettings).GetProperties().Count(property => property.PropertyType == typeof(Shortcut)) == 1 && typeof(AppSettings).GetProperty("CommandShortcut") == null, "settings expose only the dictation shortcut");
+Check(typeof(AppSettings).GetProperties().Count(property => property.PropertyType == typeof(Shortcut)) == 2 && typeof(AppSettings).GetProperty("CommandShortcut") == null,
+    "only dictation and optional video shortcuts are supported");
+Check(new AppSettings() is { VideoShortcut: null, VideoHold: false, VideoTiming: true, VideoReview: false, VideoLocalPath: false, VideoReference: "" },
+    "video starts off with tap, timing and file delivery defaults");
+Check(ShortcutPolicy.VideoAllowed(new Shortcut(0x77, 0), chord) && ShortcutPolicy.VideoAllowed(new Shortcut('K', 6), chord),
+    "video accepts a function key or a distinct chord");
+Check(ShortcutPolicy.VideoAllowed(new Shortcut(0xA5, 0), rightCtrl) && ShortcutPolicy.VideoAllowed(new Shortcut(0xA2, 0), rightCtrl),
+    "video allows a distinct standalone modifier including the other side");
+Check(!ShortcutPolicy.VideoAllowed(null, chord) && !ShortcutPolicy.VideoAllowed(chord, chord)
+    && !ShortcutPolicy.VideoAllowed(rightCtrl, rightCtrl), "video rejects missing and duplicate shortcuts");
+Check(!ShortcutPolicy.VideoAllowed(rightCtrl, chord) && !ShortcutPolicy.VideoAllowed(new Shortcut(0xA5, 0), chord)
+    && !ShortcutPolicy.VideoAllowed(chord, rightCtrl), "standalone modifier and chord prefix collisions rejected both ways");
+foreach (var unsafeVideo in new Shortcut[] { new('Q', 3), new('Q', 7), new('V', 0), new('K', 4), new('1', 0), new(0x20, 0), new(0x0D, 0), new(0x1B, 2),
+    new('V', 2), new('V', 6), new('C', 2), new('X', 2), new('Z', 2), new('V', 8), new(0x2D, 4), new(0x73, 1), new(0x7B, 0), new(0x5B, 0) })
+    Check(!ShortcutPolicy.VideoAllowed(unsafeVideo, chord), "video never takes typing, editing or reserved keys " + unsafeVideo);
+Check(new AppSettings { Shortcut = new Shortcut(0x7B, 0), VideoShortcut = chord }.Validate() is { VideoShortcut: null } restored
+    && restored.Shortcut == chord, "resolve a bad primary key before checking for a video collision");
+Check(new AppSettings { VideoReference = "  My\n  gesture\t " }.Validate().VideoReference == "My gesture", "video example is single line");
+Check(new AppSettings { VideoReference = new string('x', 300) }.Validate().VideoReference.Length == 260
+    && new AppSettings { VideoReference = new string('x', 259) + "👋" }.Validate().VideoReference.Length == 259, "safe bounded video example");
 Check(FeatureConfig.Vocabulary([" Sona ", "sona", "Actual Intelligence"]).SequenceEqual(new[] { "Sona", "Actual Intelligence" }), "dictionary trims and deduplicates");
 bool Invalid(Action action) { try { action(); return false; } catch (InvalidDataException) { return true; } }
 Check(Invalid(() => FeatureConfig.Snippets([new("a", "one"), new("A", "two")])), "duplicate snippet rejected");
@@ -311,10 +331,27 @@ try
         await File.WriteAllTextAsync(config, "{\"setupComplete\":true,\"cleanupEnabled\":false,\"shortcut\":{\"virtualKey\":163,\"modifiers\":0},\"commandShortcut\":" + retired + ",\"assistant\":{\"model\":[]}}");
         var legacy = SettingsStore.Load(config);
         Check(legacy.SetupComplete && !legacy.CleanupEnabled && legacy.Shortcut == new Shortcut(0xA3, 0), "retired shortcut shape cannot block or change dictation: " + retired);
-        Check(!System.Text.Json.JsonSerializer.Serialize(legacy, SettingsStore.JsonOptions).Contains("commandShortcut"), "loaded legacy settings have no second shortcut: " + retired);
+        Check(legacy.VideoShortcut == null && !System.Text.Json.JsonSerializer.Serialize(legacy, SettingsStore.JsonOptions).Contains("commandShortcut"), "legacy shortcuts cannot enable video: " + retired);
         SettingsStore.Save(config, legacy);
         Check(SettingsStore.Load(config).Shortcut == new Shortcut(0xA3, 0), "saving legacy settings retains primary dictation: " + retired);
+        Check(System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(retired),
+            System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(config))!["commandShortcut"]), "legacy shortcut data retained");
     }
+    foreach (string malformedVideo in new[] { "null", "true", "[]", "{}", "{\"modifiers\":0}", "{\"virtualKey\":119}",
+        "{\"virtualKey\":119,\"modifiers\":\"none\"}", "{\"virtualKey\":86,\"modifiers\":2}", "{\"virtualKey\":161,\"modifiers\":0}" })
+    {
+        await File.WriteAllTextAsync(config, "{\"setupComplete\":true,\"shortcut\":{\"virtualKey\":161,\"modifiers\":0},\"videoShortcut\":" + malformedVideo + "}");
+        var isolated = SettingsStore.Load(config);
+        Check(isolated.SetupComplete && isolated.Shortcut == new Shortcut(0xA1, 0) && isolated.VideoShortcut == null,
+            "malformed or conflicting video shortcut leaves dictation alone: " + malformedVideo);
+    }
+    var videoPreferences = new AppSettings { Shortcut = rightCtrl, VideoShortcut = new Shortcut(0xA5, 0), VideoHold = true,
+        VideoTiming = false, VideoReview = true, VideoReference = "More space between cards." };
+    SettingsStore.Save(config, videoPreferences);
+    Check(SettingsStore.Load(config) == videoPreferences, "video preferences round-trip separately from dictation");
+    SettingsStore.Save(config, videoPreferences with { VideoShortcut = null, VideoReview = false, VideoLocalPath = true });
+    Check(SettingsStore.Load(config) is { VideoShortcut: null, VideoReview: false, VideoLocalPath: true },
+        "turning video off clears its shortcut and allows local path preference to persist");
     SettingsStore.Save(config, new AppSettings { SetupComplete = true, Shortcut = new Shortcut(0xA3, 0) });
     Check(SettingsStore.Load(config).Shortcut.VirtualKey == 0xA3, "chosen shortcut persists");
     await File.WriteAllTextAsync(config, "{\"futureFeature\":{\"keep\":true},\"shortcut\":{\"virtualKey\":163,\"modifiers\":0},\"autoAddToDictionary\":\"invalid\"}");

@@ -39,6 +39,10 @@ final class AppState {
     struct Deadlines {
         /// Key held to microphone open, including the first-launch speech warmup.
         var opening: TimeInterval = 10
+        var videoOpen: TimeInterval = 12
+        var videoSave: TimeInterval = 30
+        var videoHints: TimeInterval = 2
+        var videoPaste: TimeInterval = 6
         /// Mic delay over to the first audio buffer. Past this the recording
         /// panel shows anyway, without the start chime, so a slow microphone
         /// (a Bluetooth headset switching profile) never leaves a press with
@@ -101,6 +105,9 @@ final class AppState {
     private var observationBaseline: SelectionSnapshot?
     private var sessionFailure: String?
     private var hotKey: HotKeyMonitor?
+    private lazy var video = VideoPrompt(statusBar, cue, deadlines)
+    private var availableForVideo: Bool { phase == .idle && hotkeySettings == nil && textSettings == nil }
+    func stopVideo() { video.shutdown() }
     private var hotkeySettings: HotKeySettings?
     private var backendLabel = "Plain dictation"
     private var insertionTarget: FocusedElement.Target?
@@ -160,7 +167,8 @@ final class AppState {
 
     private func makeMonitor() -> HotKeyMonitor? {
         guard let primary = HotKeyBinding(config.hotkey) else { return nil }
-        return HotKeyMonitor(binding:primary) { [weak self] event, timing in
+        return HotKeyMonitor(binding: primary, videoKey: video.key, holdVideo: video.hold,
+                             onVideo: { [weak self] in self?.video.handle($0) }) { [weak self] event, timing in
             self?.handle(event, timing: timing) ?? false
         }
     }
@@ -169,12 +177,29 @@ final class AppState {
         let monitor = makeMonitor()
         if monitor?.start() == true { hotKey = monitor }
     }
-    private func showHotkeySettings() {
-        guard phase == .idle, hotkeySettings == nil, textSettings == nil else { NSSound.beep(); return }
+    private func showHotkeySettings(forVideo: Bool = false) {
+        guard availableForVideo, !video.busy else { NSSound.beep(); return }
         corrections.stop(); hotKey?.stop(); hotKey = nil
-        let controller = HotKeySettings(current:config.hotkey) { [weak self] name in
+        let current = forVideo ? (video.key?.config ?? "") : config.hotkey
+        let primary = HotKeyBinding(config.hotkey)
+        let existingVideo = video.key
+        let controller = HotKeySettings(current: current, video: forVideo, validation: { binding in
+            if forVideo {
+                guard let candidate = VideoKey(rawValue: binding.name) else {
+                    return "Use a modifier, a function key or a combination such as control+option+space."
+                }
+                guard let primary, !candidate.conflicts(with: primary) else {
+                    return "That overlaps your dictation hotkey. Choose a different shortcut."
+                }
+            } else if existingVideo?.conflicts(with: binding) == true {
+                return "That overlaps your video hotkey. Choose a different shortcut."
+            }
+            return nil
+        }) { [weak self] name in
             guard let self else { return }
-            if let name {
+            if forVideo {
+                if let name, let shortcut = VideoKey(rawValue: name) { self.video.selectShortcut(shortcut) }
+            } else if let name {
                 var next = self.config
                 next.hotkey = name
                 next.setupComplete = true
@@ -185,7 +210,7 @@ final class AppState {
         hotkeySettings = controller; controller.present()
     }
     private func showTextSettings(assist: Bool = false) {
-        guard phase == .idle, hotkeySettings == nil, textSettings == nil else { NSSound.beep(); return }
+        guard availableForVideo, !video.busy else { NSSound.beep(); return }
         corrections.stop(); hotKey?.stop(); hotKey = nil
         let controller = TextSettingsController(vocabulary:config.vocabulary,snippets:config.snippets,
             autoAddToDictionary:config.autoAddToDictionary,assistEnabled:config.ai.provider != "none",onSave:{ [weak self] words,snippets,enabled in
@@ -208,7 +233,7 @@ final class AppState {
         textSettings = controller; controller.present(showAssist:assist)
     }
     private func reviewCorrection() {
-        guard phase == .idle, let word = correctionSuggestion else { return }
+        guard phase == .idle, !video.busy, let word = correctionSuggestion else { return }
         corrections.stop()
         let alert = NSAlert(); alert.messageText = "Add this spelling to your vocabulary?"
         alert.informativeText = word; alert.addButton(withTitle:"Add spelling"); alert.addButton(withTitle:"Cancel")
@@ -233,6 +258,18 @@ final class AppState {
         Log.write("config: \(config.vocabulary.count) vocabulary terms, sound=\(config.sound ?? "default")")
         DebugTextLog(until: config.debugTextLogUntil).housekeep()
 
+        video.primary = { [weak self] in self?.config.hotkey ?? "right-command" }
+        video.chooseShortcut = { [weak self] in self?.showHotkeySettings(forVideo: true) }
+        video.canStart = { [weak self] in self?.availableForVideo ?? false }
+        video.prepare = { [weak self] in
+            self?.corrections.stop(); self?.correctionSuggestion = nil; self?.statusBar.setCorrectionAvailable(false)
+        }
+        video.rebind = { [weak self] in
+            guard let self else { return }
+            self.hotKey?.stop(); self.hotKey = nil; self.resumeHotkeys()
+        }
+        video.reset = { [weak self] in self?.hotKey?.resetGesture() }
+        video.start()
         statusBar.setBackend(backendLabel)
         statusBar.setHotkey(config.hotkey)
         statusBar.onChangeHotkey = { [weak self] in self?.showHotkeySettings() }
@@ -269,7 +306,7 @@ final class AppState {
         statusBar.setSounds(Cue.available.map { (id: $0.id, title: $0.title) },
                             current: config.sound ?? Cue.defaultChoice)
         statusBar.onSelectSound = { [weak self] id in
-            guard let self else { return }
+            guard let self, !self.video.busy else { return }
             var next = config; next.sound = id
             if let error = next.save() { statusBar.showError(error); return }
             config = next
@@ -309,6 +346,7 @@ final class AppState {
 
     /// Returns false only for a gesture the app declines to act on.
     func handle(_ event: HotKeyEvent, timing: HotKeyTiming = HotKeyTiming()) -> Bool {
+        guard !video.busy else { return false }
         switch event {
         case .begin:
             let accepted = beginRecording(pressedAt: timing.pressedAt)
@@ -691,7 +729,7 @@ final class AppState {
         TextInserter.insert(text, into: nil)
         Log.write("transcribe: late result retained (\(text.count) chars)")
         // Only while nothing newer owns the panel.
-        if phase == .idle { statusBar.showError("Text is ready in Copy pending text.") }
+        if phase == .idle && !video.busy { statusBar.showError("Text is ready in Copy pending text.") }
     }
 
     #if SESSION_RECOVERY_TESTS

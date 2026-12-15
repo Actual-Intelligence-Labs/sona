@@ -9,20 +9,24 @@ final class HotKeySettings: NSWindowController, NSWindowDelegate {
     private var recording = false
     private var pendingModifier: String?
     private var instructions = "Tap to start, tap again to finish. Or hold to talk."
+    private let validation: (HotKeyBinding) -> String?
     private let completion: (String?) -> Void
     private var finished = false
 
-    init(current: String, completion: @escaping (String?) -> Void) {
+    init(current: String, video: Bool = false, validation: @escaping (HotKeyBinding) -> String? = { _ in nil },
+         completion: @escaping (String?) -> Void) {
         self.completion = completion
+        self.validation = validation
+        if video { instructions = "Record or enter a separate shortcut for camera and voice." }
         let window = NSWindow(contentRect: NSRect(x:0,y:0,width:440,height:248), styleMask:[.titled,.closable], backing:.buffered, defer:false)
-        window.title = "Sona dictation hotkey"
+        window.title = video ? "Sona video hotkey" : "Sona dictation hotkey"
         window.isReleasedWhenClosed = false
         super.init(window:window)
         window.delegate = self
         field.stringValue = current
         message.stringValue = instructions
-        field.placeholderString = "right-command or option+space"
-        let title = NSTextField(labelWithString: "Choose your dictation hotkey")
+        field.placeholderString = video ? "right-option, f8 or control+option+space" : "right-command or option+space"
+        let title = NSTextField(labelWithString: video ? "Choose your video hotkey" : "Choose your dictation hotkey")
         title.font = .systemFont(ofSize:19,weight:.semibold)
         let record = NSButton(title:"Record shortcut", target:self, action:#selector(recordShortcut))
         let save = NSButton(title:"Save", target:self, action:#selector(saveShortcut))
@@ -34,7 +38,7 @@ final class HotKeySettings: NSWindowController, NSWindowDelegate {
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 15
         stack.translatesAutoresizingMaskIntoConstraints = false
         window.contentView!.addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:window.contentView!.leadingAnchor,constant:24),stack.trailingAnchor.constraint(equalTo:window.contentView!.trailingAnchor,constant:-24),stack.topAnchor.constraint(equalTo:window.contentView!.topAnchor,constant:24),field.widthAnchor.constraint(equalTo:stack.widthAnchor)])
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:window.contentView!.leadingAnchor,constant:24),stack.trailingAnchor.constraint(equalTo:window.contentView!.trailingAnchor,constant:-24),stack.topAnchor.constraint(equalTo:window.contentView!.topAnchor,constant:24),field.widthAnchor.constraint(equalTo:stack.widthAnchor),message.widthAnchor.constraint(equalTo:stack.widthAnchor)])
     }
     required init?(coder:NSCoder) { fatalError("init(coder:) is not supported") }
     func present() { window?.center(); NSApp.activate(ignoringOtherApps:true); showWindow(nil); window?.makeKeyAndOrderFront(nil) }
@@ -45,7 +49,9 @@ final class HotKeySettings: NSWindowController, NSWindowDelegate {
             guard let self, self.recording else { return event }
             if event.type == .keyDown && event.keyCode == 53 { self.stopRecording(); return nil }
             if event.type == .flagsChanged {
-                if let pending = self.pendingModifier, let binding = HotKeyBinding(pending), UInt64(event.modifierFlags.rawValue) & binding.deviceFlag! == 0 {
+                let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+                if let pending = self.pendingModifier, let binding = HotKeyBinding(pending), let flag = binding.deviceFlag,
+                   (flags.rawValue & flag == 0 || !flags.contains(binding.modifiers)) {
                     self.field.stringValue = pending; self.stopRecording()
                 } else if let name = HotKeyBinding.name(for:event) { self.pendingModifier = name }
                 return nil
@@ -62,10 +68,12 @@ final class HotKeySettings: NSWindowController, NSWindowDelegate {
         message.stringValue = instructions
     }
     @objc private func saveShortcut() {
+        stopRecording()
         guard let binding = HotKeyBinding(field.stringValue) else {
             message.stringValue = "Use a key such as right-command, f8, or control+option+space."
             return
         }
+        if let problem = validation(binding) { message.stringValue = problem; return }
         finish(binding.name)
     }
     @objc private func cancelShortcut() { finish(nil) }

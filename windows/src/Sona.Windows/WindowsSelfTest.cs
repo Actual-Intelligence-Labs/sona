@@ -114,6 +114,8 @@ internal static class WindowsSelfTest
             Check("bridge_packaged", File.Exists(bridge));
             Check("assistant_runtime_excluded", new[] { "Sona.Windows.AssistantActionExecutor", "Sona.Windows.AssistantActionWorker", "Sona.Windows.AssistantCursor", "Sona.Windows.AssistantUserActivity", "Sona.Windows.AssistantPanel", "Sona.Windows.AssistantSettingsWindow", "Sona.Windows.WindowInvocation", "Sona.Windows.WindowContextWorker", "Sona.Windows.SessionActivity" }.All(name => typeof(App).Assembly.GetType(name) == null));
             Check("single_shortcut_api", typeof(HotkeyService).GetMethods().Where(method => method.Name == "Configure").Single().GetParameters().Length == 1 && typeof(HotkeyService).GetEvent("ModeTriggered") == null && typeof(HotkeyService).GetEvent("ConversationTriggered") == null);
+            Check("video_clipboard_payloads", VideoPaste.CheckPayloads());
+            Check("video_motion_hints", VideoMotionHints.CheckSynthetic());
             Check("gemini_cli_helper_packaged", File.Exists(Path.Combine(AppContext.BaseDirectory, "bridge", "gemini-cli.mjs")));
             Check("gemini_cli_launcher_packaged", File.Exists(Path.Combine(AppContext.BaseDirectory, "bridge", "gemini-launch.mjs")));
             Check("gemini_cli_loader_packaged", File.Exists(Path.Combine(AppContext.BaseDirectory, "bridge", "gemini-loader.mjs")));
@@ -261,6 +263,10 @@ internal static class WindowsSelfTest
             checks["owned_capture_statuses"] = captureStatuses;
             checks["owned_capture_elapsed_ms"] = captureWatch.ElapsedMilliseconds;
             Check("capture_owned_editable_field", first != null);
+            panel.Video(handle, "Tap again to finish");
+            panel.UpdateVideo(null, 5);
+            await Task.Delay(150);
+            Check("video_panel_preserves_focus", panel.IsVisible && Native.GetForegroundWindow() == handle && a.IsKeyboardFocused);
             panel.Recording(handle); await Task.Delay(150);
             Check("overlay_preserves_foreground_recording", Native.GetForegroundWindow() == handle);
             panel.Processing(); await Task.Delay(150);
@@ -272,6 +278,8 @@ internal static class WindowsSelfTest
             using (var hotkey = new HotkeyService(allowSyntheticForTests: true))
             {
                 var triggered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var videoActions = new List<VideoAction>();
+                hotkey.Video += videoActions.Add;
                 int dictationActivations = 0;
                 var gestures = new List<DictationGestureEvent>();
                 hotkey.Gesture += (gesture, _) =>
@@ -345,6 +353,16 @@ internal static class WindowsSelfTest
                 checks["dictation_chord_repeat_keys"] = $"chord {chordDowns}, other {otherDowns}, gestures {string.Join(",", gestures)}";
                 Check("dictation_chord_repeat_swallowed", otherDowns == 1 && chordDowns == 0
                     && gestures.SequenceEqual([DictationGestureEvent.Begin, DictationGestureEvent.Commit]));
+                Check("video_off_without_opt_in", videoActions.Count == 0);
+                hotkey.ConfigureShortcuts(new Shortcut(0x79, 3), new Shortcut(0x77, 0), false);
+                gestures.Clear();
+                Send([Key(0x77, false), Key(0x77, true)]);
+                await Task.Delay(250);
+                Check("video_opt_in_shortcut", gestures.Count == 0 && videoActions.SequenceEqual([VideoAction.Toggle]));
+                hotkey.ConfigureShortcuts(new Shortcut(0x79, 3), new Shortcut(0x77, 0), true);
+                videoActions.Clear();
+                Send([Key(0x77, false)]); await Task.Delay(800); Send([Key(0x77, true)]); await Task.Delay(200);
+                Check("video_hold_shortcut", gestures.Count == 0 && videoActions.SequenceEqual([VideoAction.Begin, VideoAction.Finish]));
             }
             oldClipboard = Clipboard.GetDataObject();
             Clipboard.SetText("Sona CI clipboard sentinel"); touchedClipboard = true;
@@ -357,6 +375,28 @@ internal static class WindowsSelfTest
             Check("safe_paste_unicode_text", a.Text == "Before Sona ✓");
             await TextInsertion.LastRestore; // The restore waits 1 s after the paste, like the Mac.
             Check("clipboard_restored", Clipboard.GetText() == "Sona CI clipboard sentinel");
+            // Observe both delivery steps from a real, owned editor. The file is an
+            // empty local sentinel. There is no upload, camera access or Send key.
+            var sample = Path.Combine(Path.GetTempPath(), $"Sona test {Guid.NewGuid():N}.mp4");
+            bool sawFile = false;
+            void CheckFile(object sender, KeyEventArgs e)
+            {
+                if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control || !Clipboard.ContainsFileDropList()) return;
+                sawFile = Clipboard.GetFileDropList().Cast<string>().SequenceEqual([sample]);
+                e.Handled = true;
+            }
+            File.WriteAllBytes(sample, []);
+            a.PreviewKeyDown += CheckFile;
+            try
+            {
+                var delivered = await VideoPaste.DeliverAsync(current!, sample, " with video", true, CancellationToken.None);
+                Check("video_owned_delivery", delivered == VideoPasteResult.Requested && sawFile && a.Text == "Before Sona ✓ with video");
+                Check("video_clipboard_restored", Clipboard.GetText() == "Sona CI clipboard sentinel");
+                b.Focus(); Keyboard.Focus(b); await Task.Delay(100);
+                var rejected = await VideoPaste.DeliverAsync(current!, sample, "WRONG FIELD", true, CancellationToken.None);
+                Check("video_wrong_field_refused", rejected == VideoPasteResult.Saved && b.Text == "Other field");
+            }
+            finally { a.PreviewKeyDown -= CheckFile; File.Delete(sample); }
             password.Focus(); Keyboard.Focus(password); await Task.Delay(100);
             Check("password_rejected", await TextInsertion.CaptureAsync(allowOwnProcess: true) == null);
             a.Focus(); Keyboard.Focus(a); a.Text = "Before chosen after"; a.Select(7, 6); await Task.Delay(150);

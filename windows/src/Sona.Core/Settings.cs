@@ -17,6 +17,14 @@ public sealed record AppSettings
     public int Version { get; init; } = 2;
     public bool SetupComplete { get; init; }
     public Shortcut Shortcut { get; init; } = new();
+    // Video is opt-in even on machines that once had a command shortcut.
+    public Shortcut? VideoShortcut { get; init; }
+    public bool VideoHold { get; init; }
+    public bool VideoTiming { get; init; } = true;
+    public bool VideoReview { get; init; }
+    public bool VideoLocalPath { get; init; }
+    public const int VideoReferenceLimit = 260;
+    public string VideoReference { get; init; } = "";
     public bool CleanupEnabled { get; init; } = true;
     public bool AutoAddToDictionary { get; init; }
     // English for new installs (Whisper guesses the language on every clip under "auto"). A saved choice,
@@ -28,13 +36,25 @@ public sealed record AppSettings
     public bool StartAtLogin { get; init; }
     public int MaximumRecordingSeconds { get; init; } = 300;
 
-    public AppSettings Validate() => this with
+    public AppSettings Validate()
     {
-        Shortcut = Shortcut is { IsValid: true } ? Shortcut : new Shortcut(),
-        MaximumRecordingSeconds = Math.Clamp(MaximumRecordingSeconds, 5, 300),
-        Language = string.IsNullOrWhiteSpace(Language) ? DefaultLanguage : Language.Trim(),
-        NodePath = string.IsNullOrWhiteSpace(NodePath) ? null : NodePath.Trim()
-    };
+        var dictation = Shortcut is { IsValid: true } ? Shortcut : new Shortcut();
+        var reference = string.Join(" ", (VideoReference ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (reference.Length > VideoReferenceLimit)
+        {
+            int end = char.IsHighSurrogate(reference[VideoReferenceLimit - 1]) ? VideoReferenceLimit - 1 : VideoReferenceLimit;
+            reference = reference[..end].TrimEnd();
+        }
+        return this with
+        {
+            Shortcut = dictation,
+            VideoShortcut = ShortcutPolicy.VideoAllowed(VideoShortcut, dictation) ? VideoShortcut : null,
+            VideoReference = reference,
+            MaximumRecordingSeconds = Math.Clamp(MaximumRecordingSeconds, 5, 300),
+            Language = string.IsNullOrWhiteSpace(Language) ? DefaultLanguage : Language.Trim(),
+            NodePath = string.IsNullOrWhiteSpace(NodePath) ? null : NodePath.Trim()
+        };
+    }
 }
 
 public static class SettingsStore
@@ -58,6 +78,12 @@ public static class SettingsStore
             {
                 Version = Math.Max(version, defaults.Version), SetupComplete = Read("setupComplete", false),
                 Shortcut = Read("shortcut", defaults.Shortcut),
+                // A partial object must never inherit the Shortcut constructor's default chord and enable capture.
+                VideoShortcut = document["videoShortcut"] is JsonObject video && video["virtualKey"] != null && video["modifiers"] != null
+                    ? Read<Shortcut?>("videoShortcut", null) : null,
+                VideoHold = Read("videoHold", false), VideoReview = Read("videoReview", false),
+                VideoTiming = Read("videoTiming", true),
+                VideoLocalPath = Read("videoLocalPath", false), VideoReference = Read("videoReference", ""),
                 AutoAddToDictionary = Read("autoAddToDictionary", false), CleanupEnabled = Read("cleanupEnabled", true),
                 Language = Read("language", AppSettings.DefaultLanguage), MicrophoneId = Read<string?>("microphoneId", null), NodePath = Read<string?>("nodePath", null),
                 StartAtLogin = Read("startAtLogin", false), MaximumRecordingSeconds = seconds
@@ -81,6 +107,33 @@ public static class SettingsStore
 public static class ShortcutPolicy
 {
     public static bool RightAltCommandAllowed(uint keyboardLayout) => keyboardLayout == 0x04090409;
+
+    // A lone modifier sees the start of any chord using that modifier, on either side.
+    private static bool IsPrefix(Shortcut key, Shortcut chord)
+    {
+        if (!key.IsModifierOnly) return false;
+        uint mask = key.VirtualKey switch { 0xA0 or 0xA1 => 4u, 0xA2 or 0xA3 => 2u, _ => 1u };
+        return (chord.Modifiers & mask) != 0;
+    }
+
+    public static bool Conflicts(Shortcut first, Shortcut second) =>
+        first == second || IsPrefix(first, second) || IsPrefix(second, first);
+
+    public static bool VideoAllowed(Shortcut? video, Shortcut dictation)
+    {
+        if (video is not { IsValid: true } || Conflicts(video, dictation)) return false;
+        if (video.IsModifierOnly) return true;
+        int key = video.VirtualKey;
+        uint mods = video.Modifiers;
+        if (key is >= 0x70 and <= 0x87) return !(key == 0x73 && mods == 1); // F1–F24 except F12 and Alt+F4.
+        // Never reserve ordinary typing, Shift typing, navigation or common editing shortcuts for the camera.
+        if ((mods & (1u | 2u | 8u)) == 0) return false;
+        if (key is not (0x20 or >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A)) return false;
+        if (mods is 3 or 7) return false; // AltGr produces Ctrl+Alt on many keyboard layouts.
+        if ((mods is 2 or 6) && (key is 'A' or 'C' or 'V' or 'X' or 'Y' or 'Z')) return false;
+        if (mods == 8 && (key is 'V' or 'L' or 0x20)) return false;
+        return !(mods == 1 && key == 0x20);
+    }
 }
 
 public static class InsertionPolicy

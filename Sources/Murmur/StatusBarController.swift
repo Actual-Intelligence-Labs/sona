@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 
 /// The menu bar item (a static icon), the menu behind it, and the waveform
@@ -43,6 +44,10 @@ final class StatusBarController {
     var onReviewCorrection: (() -> Void)?
     private var correctionAvailable = false
     private var errorLabel: NSTextField?
+    private var videoContent: NSView?
+    private var videoTime: NSTextField?
+    private var videoPreview: AVCaptureVideoPreviewLayer?
+    var videoMenu: (() -> NSMenuItem?)? { didSet { rebuildMenu() } }
     var onChangeHotkey: (() -> Void)?
     var onCopyPending: (() -> Void)?
     private var hasPendingText = false
@@ -328,18 +333,97 @@ final class StatusBarController {
         return [0, c - w, c - w * 0.35, c, c + w * 0.35, c + w, 1].map { NSNumber(value: Double($0)) }
     }
 
-    func showRecording() {
+    private func prepareRecordingSurface() {
+        removeVideoPreview()
         restoreCompactSurface()
         errorLabel?.removeFromSuperview(); errorLabel = nil; wave.isHidden = false
         cancelDismissal()
         positionSurface()
         activityHighlighted = true
         item.button?.image = recordingIcon
-        wave.startAnimating()
         panel.formations?.forEach { $0.stop() }
+    }
+
+    func showRecording() {
+        prepareRecordingSurface()
+        wave.startAnimating()
         // orderFrontRegardless never activates this app, so focus stays in
         // the field the text is about to land in.
         if !Self.headless { panel.orderFrontRegardless() }
+    }
+
+    /// The camera and clock share the existing glass with the credit. Keeping
+    /// the panel on screen lets processing take over without moving the window.
+    func showVideo(preview: AVCaptureVideoPreviewLayer?, finishHint: String) {
+        prepareRecordingSurface()
+        wave.stopAnimating()
+        wave.isHidden = true
+        let content = NSView(frame: NSRect(origin: .zero, size: Self.glassSize))
+        content.wantsLayer = true
+        videoContent = content
+        panel.recordingContent?.addSubview(content)
+
+        // Fit the entire 16:9 recording, including gestures at either edge.
+        let picture = NSRect(x: 12, y: 16, width: 128, height: 72)
+        if !Self.headless {
+            if let preview {
+                preview.videoGravity = .resizeAspect
+                preview.frame = picture
+                preview.cornerRadius = 13
+                preview.cornerCurve = .continuous
+                preview.masksToBounds = true
+                content.layer?.addSublayer(preview)
+                videoPreview = preview
+            } else {
+                let message = NSTextField(wrappingLabelWithString: "Preview unavailable")
+                message.alignment = .center
+                message.frame = picture.insetBy(dx: 12, dy: 18)
+                content.addSubview(message)
+            }
+        }
+
+        let dot = NSImageView(frame: NSRect(x: 156, y: 74, width: 9, height: 9))
+        dot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "Recording")
+        dot.contentTintColor = .systemRed
+        content.addSubview(dot)
+        let title = NSTextField(labelWithString: "Video")
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.frame = NSRect(x: 170, y: 68, width: 60, height: 21)
+        content.addSubview(title)
+        let clock = NSTextField(labelWithString: "0:00")
+        clock.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        clock.alignment = .right
+        clock.frame = NSRect(x: 230, y: 68, width: 58, height: 21)
+        content.addSubview(clock)
+        videoTime = clock
+
+        let finish = NSTextField(labelWithString: finishHint)
+        finish.font = .systemFont(ofSize: 12, weight: .medium)
+        finish.frame = NSRect(x: 154, y: 48, width: 134, height: 17)
+        finish.lineBreakMode = .byTruncatingTail
+        content.addSubview(finish)
+        let cancel = NSTextField(labelWithString: "Esc to cancel")
+        cancel.font = .systemFont(ofSize: 12)
+        cancel.textColor = .secondaryLabelColor
+        cancel.frame = NSRect(x: 154, y: 31, width: 134, height: 17)
+        content.addSubview(cancel)
+        if !Self.headless { panel.orderFrontRegardless() }
+        announce("Recording video. \(finishHint). Escape to cancel.", from: content)
+    }
+
+    func updateVideoTime(_ seconds: Int) {
+        let elapsed = max(0, seconds)
+        videoTime?.stringValue = String(format: "%d:%02d", elapsed / 60, elapsed % 60)
+    }
+
+    private func removeVideoPreview() {
+        guard let content = videoContent else { return }
+        // The recorder owns the session connection until the file closes.
+        videoPreview?.removeFromSuperlayer()
+        content.removeFromSuperview()
+        videoPreview = nil
+        videoContent = nil
+        videoTime = nil
     }
 
     func showError(_ message: String) {
@@ -381,6 +465,7 @@ final class StatusBarController {
     }
 
     func showProcessing() {
+        removeVideoPreview()
         restoreCompactSurface()
         errorLabel?.removeFromSuperview(); errorLabel = nil; wave.isHidden = false
         cancelDismissal()
@@ -392,6 +477,7 @@ final class StatusBarController {
     }
 
     func showIdle() {
+        removeVideoPreview()
         activityHighlighted = false
         item.button?.image = idleIcon
         guard panel.isVisible else {
@@ -532,7 +618,11 @@ final class StatusBarController {
 
     func refreshMenu() { rebuildMenu() }
     func setPendingText(_ available: Bool) { hasPendingText = available; rebuildMenu() }
-    func setCorrectionAvailable(_ value: Bool) { correctionAvailable = value; rebuildMenu() }
+    func setCorrectionAvailable(_ value: Bool) {
+        guard correctionAvailable != value else { return }
+        correctionAvailable = value
+        rebuildMenu()
+    }
     func setHotkey(_ name: String) { hotkeyName = name; rebuildMenu() }
     private func rebuildMenu() {
         let menu = NSMenu()
@@ -544,6 +634,7 @@ final class StatusBarController {
             menu.addItem(hint)
         }
 
+        if let video = videoMenu?() { menu.addItem(video) }
         menu.addItem(.separator())
 
         // Naming the backend matters: the user should always know what is

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import AVFoundation
 
 /// Explicit presentation check. Shows only Sona's nonactivating surface.
 /// No app activation, Space switch, screenshot, field text, microphone or AI.
@@ -57,12 +58,27 @@ import ApplicationServices
         // indicator to the menu bar). Processing must stay exactly where
         // recording appeared, not chase the icon.
         let recordingFrame = panel.frame
+        // Use an empty session. No camera or microphone is opened for this test.
+        let recorder = Recorder()
+        guard let preview = recorder.preview, let originalSession = preview.session else {
+            throw Failure("Camera preview must already be connected before recording.")
+        }
+        bar.showVideo(preview: preview, finishHint: "Tap ⌥ to finish")
+        try require(preview.superlayer != nil && preview.session === originalSession,
+                    "Showing video changed its preview connection.")
+        bar.updateVideoTime(37)
+        try require(bar.isActivityHighlighted && panel.windowNumber == identity && panel.frame == recordingFrame,
+                    "Video lost the blue figure or changed the dictation surface.")
+        try visibleGlass(panel)
+        try unchanged(panel)
         try bar.exerciseHiddenStatusItem {
             bar.showProcessing()
             try require(panel.frame == recordingFrame,
                         "Processing moved the panel: \(recordingFrame) -> \(panel.frame).")
         }
         bar.showProcessing()
+        try require(preview.superlayer == nil && preview.session === originalSession,
+                    "Switching to processing disconnected the live capture session.")
         try require(panel.frame == recordingFrame,
                     "Processing moved the panel after the icon returned: \(recordingFrame) -> \(panel.frame).")
         try await Task.sleep(for: .milliseconds(100))

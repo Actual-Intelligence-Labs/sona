@@ -57,7 +57,7 @@ internal sealed class RecordingPanel : Window
     /// StatusBarController.showRecording: instant, bars from wherever they are, lights off.
     public void Recording(nint foreground)
     {
-        errorTimer.Stop(); surface.SetError(null);
+        errorTimer.Stop(); surface.SetError(null); surface.SetVideo(null);
         CancelDismissal();
         Present(foreground);
         motion.StartRecording();
@@ -65,10 +65,23 @@ internal sealed class RecordingPanel : Window
         StartFrames();
     }
 
+    /// Keep the same nonactivating glass. The camera and timer drive redraws while the wave is hidden.
+    public void Video(nint foreground, string hint)
+    {
+        errorTimer.Stop(); surface.SetError(null);
+        CancelDismissal();
+        StopFrames(); motion.Stop(); StopLights();
+        surface.SetVideo(hint);
+        Present(foreground);
+        Announce($"Recording video. {hint}. Escape to cancel.");
+    }
+
+    public void UpdateVideo(BitmapSource? frame, int seconds) => surface.UpdateVideo(frame, seconds);
+
     /// StatusBarController.showProcessing: same window, the travelling wave and the rim lights.
     public void Processing(nint foreground = 0)
     {
-        errorTimer.Stop(); surface.SetError(null);
+        errorTimer.Stop(); surface.SetError(null); surface.SetVideo(null);
         CancelDismissal();
         Present(foreground);
         motion.StartProcessing();
@@ -83,6 +96,11 @@ internal sealed class RecordingPanel : Window
         Recording(foreground);
         surface.SetError(message);
         errorTimer.Start();
+        Announce(message);
+    }
+
+    private void Announce(string message)
+    {
         // The message is drawn, so also hand it to screen readers (Narrator announces UIA notifications).
         try
         {
@@ -98,6 +116,7 @@ internal sealed class RecordingPanel : Window
     /// StatusBarController.showIdle: a 0.36 s smoothstep fade with a 6 DIP lift, cancelled by any new show.
     public void Dismiss()
     {
+        surface.SetVideo(null);
         if (!IsVisible) { FinishDismissal(); return; }
         if (dismissStartedAt >= 0) return;
         dismissStartedAt = Now;
@@ -186,7 +205,7 @@ internal sealed class RecordingPanel : Window
 
     private void FinishDismissal()
     {
-        errorTimer.Stop(); surface.SetError(null);
+        errorTimer.Stop(); surface.SetError(null); surface.SetVideo(null);
         dismissStartedAt = -1;
         if (IsVisible) Hide();
         StopFrames(); motion.Stop(); StopLights();
@@ -233,7 +252,7 @@ internal sealed class RecordingPanel : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        errorTimer.Stop(); StopFrames();
+        errorTimer.Stop(); StopFrames(); surface.SetVideo(null);
         base.OnClosed(e);
     }
 
@@ -342,6 +361,9 @@ internal sealed class PanelSurface : FrameworkElement
     private readonly List<(int Start, int End)> litArcs = [];
     private string? error;
     private FormattedText? errorText;
+    private string? videoHint;
+    private BitmapSource? videoFrame;
+    private int videoSeconds;
 
     public PanelSurface()
     {
@@ -366,6 +388,25 @@ internal sealed class PanelSurface : FrameworkElement
         error = message; errorText = null; InvalidateVisual();
     }
 
+    public void SetVideo(string? hint)
+    {
+        if (hint == null && videoHint == null) return;
+        videoHint = hint;
+        videoFrame = null;
+        videoSeconds = 0;
+        InvalidateVisual();
+    }
+
+    public void UpdateVideo(BitmapSource? frame, int seconds)
+    {
+        // A late dispatcher callback must never put the camera back after dismissal.
+        if (videoHint == null) return;
+        if (frame == null && seconds == videoSeconds) return;
+        if (frame != null) videoFrame = frame;
+        videoSeconds = Math.Max(0, seconds);
+        InvalidateVisual();
+    }
+
     public void Configure(double newScale, PanelLook newLook)
     {
         if (!(newScale > 0)) newScale = 1;
@@ -382,7 +423,8 @@ internal sealed class PanelSurface : FrameworkElement
         if (!configured || under == null || over == null || bars == null || lights == null) return;
         var full = new Rect(0, 0, PanelGeometry.Width, PanelGeometry.Height);
         dc.DrawImage(under, full);
-        if (error == null) dc.DrawImage(bars, new Rect(barsX0 / scale, barsY0 / scale, barsWidth / scale, barsHeight / scale));
+        if (videoHint != null) DrawVideo(dc, videoHint);
+        else if (error == null) dc.DrawImage(bars, new Rect(barsX0 / scale, barsY0 / scale, barsWidth / scale, barsHeight / scale));
         else
         {
             errorText ??= ErrorText(error);
@@ -390,6 +432,45 @@ internal sealed class PanelSurface : FrameworkElement
         }
         dc.DrawImage(over, full);
         if (lightsVisible) dc.DrawImage(lights, full);
+    }
+
+    private void DrawVideo(DrawingContext dc, string hint)
+    {
+        const double margin = PanelGeometry.Margin;
+        var picture = new Rect(margin + 12, margin + 16, 128, 72);
+        dc.DrawRoundedRectangle(Brushes.Black, null, picture, 13, 13);
+        if (videoFrame is { PixelWidth: > 0, PixelHeight: > 0 } frame)
+        {
+            // Fit the entire image so hands at either edge stay visible on 4:3 cameras too.
+            double fit = Math.Min(picture.Width / frame.PixelWidth, picture.Height / frame.PixelHeight);
+            double w = frame.PixelWidth * fit, h = frame.PixelHeight * fit;
+            dc.PushClip(new RectangleGeometry(picture, 13, 13));
+            dc.DrawImage(frame, new Rect(picture.X + (picture.Width - w) / 2, picture.Y + (picture.Height - h) / 2, w, h));
+            dc.Pop();
+        }
+        else if (videoSeconds >= 2)
+        {
+            var unavailable = new FormattedText("Preview unavailable", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                new Typeface("Segoe UI"), 12, Brushes.White, scale) { MaxTextWidth = picture.Width, TextAlignment = TextAlignment.Center };
+            dc.DrawText(unavailable, new Point(picture.X, picture.Y + (picture.Height - unavailable.Height) / 2));
+        }
+
+        var ink = LabelBrush();
+        void Label(string text, double x, double y, double width, double size, FontWeight weight, TextAlignment alignment = TextAlignment.Left)
+        {
+            var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, weight, FontStretches.Normal);
+            var line = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, size, ink, scale)
+                { MaxTextWidth = width, MaxLineCount = 1, TextAlignment = alignment, Trimming = TextTrimming.CharacterEllipsis };
+            dc.DrawText(line, new Point(margin + x, margin + y));
+        }
+
+        dc.DrawEllipse(look.HighContrast ? ink : Brushes.Red, null, new Point(margin + 160.5, margin + 25.5), 4.5, 4.5);
+        Label("Video", 170, 15, 60, 15, FontWeights.SemiBold);
+        Label($"{videoSeconds / 60}:{videoSeconds % 60:00}", 230, 15, 58, 15, FontWeights.SemiBold, TextAlignment.Right);
+        Label(hint, 154, 39, 134, 12, FontWeights.Medium);
+        dc.PushOpacity(look.HighContrast ? 1 : 0.78);
+        Label("Esc to cancel", 154, 56, 134, 12, FontWeights.Normal);
+        dc.Pop();
     }
 
     private FormattedText ErrorText(string message)
