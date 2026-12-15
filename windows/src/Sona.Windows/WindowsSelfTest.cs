@@ -93,8 +93,8 @@ internal static class WindowsSelfTest
                 var about = new AboutWindow();
                 checks["about_version"] = AboutWindow.VersionLine;
                 Check("about_version_matches_release", AboutWindow.Version == $"{release.Major}.{release.Minor}.{release.Build}" && AboutWindow.VersionLine == "Version " + AboutWindow.Version);
-                Check("about_credits", AboutWindow.Credits.Contains("Parakeet TDT 0.6B v2") && AboutWindow.Credits.Contains("CC BY 4.0")
-                    && AboutWindow.Credits.Contains("sherpa-onnx") && AboutWindow.Credits.Contains("NAudio") && AboutWindow.Credits.Contains("Whisper.net"));
+                Check("about_credits", AboutWindow.Credits.Contains("Cohere Transcribe 2.0 nano") && AboutWindow.Credits.Contains("Apache License 2.0")
+                    && AboutWindow.Credits.Contains("transcribe.cpp") && AboutWindow.Credits.Contains("NAudio") && AboutWindow.Credits.Contains("Whisper.net"));
                 Check("about_notices_packaged", File.Exists(AboutWindow.NoticesPath));
                 about.Close();
 
@@ -144,46 +144,46 @@ internal static class WindowsSelfTest
                 checks["whisper_english_fixture_result"] = englishText;
                 string autoText = await transcriber.TranscribeAsync(fixtureBytes, model, "auto", switchCancellation.Token);
                 Check("whisper_switch_back_auto_country", autoText.ToLowerInvariant().Contains("country"));
-                // Parakeet, English's engine: fetch and verify the pinned files, transcribe the fixture on it, keep it
-                // loaded for a second run, then prove a Parakeet load failure falls back to Whisper base.en and that
+                // Cohere, English's engine: fetch and verify the pinned files, transcribe the fixture on it, keep it
+                // loaded for a second run, then prove a Cohere load failure falls back to Whisper base.en and that
                 // the good folder loads again afterwards.
-                Check("parakeet_native_packaged", File.Exists(Path.Combine(AppContext.BaseDirectory, "sherpa-onnx-c-api.dll")) && File.Exists(Path.Combine(AppContext.BaseDirectory, "onnxruntime.dll")));
-                Check("english_selects_parakeet", SpeechEngines.Preferred(new AppSettings().Language) == SpeechEngine.Parakeet
-                    && SpeechEngines.ForDictation("en", false) == SpeechEngine.Whisper && SpeechEngines.ForDictation("en", true) == SpeechEngine.Parakeet
+                Check("cohere_native_packaged", File.Exists(Path.Combine(CohereRecognizer.LibraryFolder, "transcribe.dll")) && Directory.GetFiles(CohereRecognizer.LibraryFolder, "ggml-cpu-*.dll").Length > 1);
+                Check("english_selects_cohere", SpeechEngines.Preferred(new AppSettings().Language) == SpeechEngine.Cohere
+                    && SpeechEngines.ForDictation("en", false) == SpeechEngine.Whisper && SpeechEngines.ForDictation("en", true) == SpeechEngine.Cohere
                     && SpeechEngines.ForDictation("auto", true) == SpeechEngine.Whisper && SpeechEngines.ForDictation("fr", true) == SpeechEngine.Whisper);
-                string parakeetFolder = Path.Combine(Path.GetDirectoryName(model)!, SpeechModels.Parakeet.FolderName);
+                string cohereFolder = Path.Combine(Path.GetDirectoryName(model)!, SpeechModels.Cohere.FolderName);
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                await new VerifiedDownloader(http).DownloadAsync(parakeetFolder, SpeechModels.Parakeet, null, CancellationToken.None);
-                checks["parakeet_download_seconds"] = Math.Round(timer.Elapsed.TotalSeconds, 1);
-                Check("parakeet_model_sha256", await VerifiedDownloader.IsValidAsync(parakeetFolder, SpeechModels.Parakeet));
-                using var parakeetCancellation = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-                var englishRoute = new SpeechRoute(englishModel, SpeechModels.WhisperLanguage(SpeechModels.English, "en"), parakeetFolder);
+                await new VerifiedDownloader(http).DownloadAsync(cohereFolder, SpeechModels.Cohere, null, CancellationToken.None);
+                checks["cohere_download_seconds"] = Math.Round(timer.Elapsed.TotalSeconds, 1);
+                Check("cohere_model_sha256", await VerifiedDownloader.IsValidAsync(cohereFolder, SpeechModels.Cohere));
+                using var cohereCancellation = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                var englishRoute = new SpeechRoute(englishModel, SpeechModels.WhisperLanguage(SpeechModels.English, "en"), cohereFolder);
                 timer.Restart();
-                var parakeet = await transcriber.TranscribeAsync(fixtureBytes, englishRoute, parakeetCancellation.Token);
-                checks["parakeet_first_run_seconds_with_load"] = Math.Round(timer.Elapsed.TotalSeconds, 2);
-                checks["parakeet_fixture_result"] = parakeet.Text; // Public JFK fixture only, never user speech.
-                Check("parakeet_engine_used", parakeet.Engine == SpeechEngine.Parakeet);
-                Check("parakeet_jfk_country", parakeet.Text.ToLowerInvariant().Contains("country"));
-                Check("parakeet_jfk_ask", parakeet.Text.ToLowerInvariant().Contains("ask"));
-                Check("parakeet_jfk_americans", parakeet.Text.ToLowerInvariant().Contains("americans"));
+                var cohere = await transcriber.TranscribeAsync(fixtureBytes, englishRoute, cohereCancellation.Token);
+                checks["cohere_first_run_seconds_with_load"] = Math.Round(timer.Elapsed.TotalSeconds, 2);
+                checks["cohere_fixture_result"] = cohere.Text; // Public JFK fixture only, never user speech.
+                Check("cohere_engine_used", cohere.Engine == SpeechEngine.Cohere);
+                Check("cohere_jfk_country", cohere.Text.ToLowerInvariant().Contains("country"));
+                Check("cohere_jfk_ask", cohere.Text.ToLowerInvariant().Contains("ask"));
+                Check("cohere_jfk_americans", cohere.Text.ToLowerInvariant().Contains("americans"));
                 timer.Restart();
-                var warm = await transcriber.TranscribeAsync(fixtureBytes, englishRoute, parakeetCancellation.Token);
-                checks["parakeet_warm_run_seconds"] = Math.Round(timer.Elapsed.TotalSeconds, 2);
-                Check("parakeet_kept_loaded", warm.Engine == SpeechEngine.Parakeet && warm.Text == parakeet.Text);
-                string brokenFolder = Path.Combine(Path.GetDirectoryName(model)!, "parakeet-missing-files");
+                var warm = await transcriber.TranscribeAsync(fixtureBytes, englishRoute, cohereCancellation.Token);
+                checks["cohere_warm_run_seconds"] = Math.Round(timer.Elapsed.TotalSeconds, 2);
+                Check("cohere_kept_loaded", warm.Engine == SpeechEngine.Cohere && warm.Text == cohere.Text);
+                string brokenFolder = Path.Combine(Path.GetDirectoryName(model)!, "cohere-missing-files");
                 Directory.CreateDirectory(brokenFolder);
-                var fallback = await transcriber.TranscribeAsync(fixtureBytes, new SpeechRoute(englishModel, "en", brokenFolder), parakeetCancellation.Token);
-                checks["parakeet_fallback_fixture_result"] = fallback.Text;
-                Check("parakeet_fallback_whisper_country", fallback.Engine == SpeechEngine.Whisper && fallback.Text.ToLowerInvariant().Contains("country"));
-                Check("parakeet_failed_folder_not_retried", !transcriber.Health.ShouldTry(brokenFolder) && transcriber.Health.ShouldTry(parakeetFolder));
+                var fallback = await transcriber.TranscribeAsync(fixtureBytes, new SpeechRoute(englishModel, "en", brokenFolder), cohereCancellation.Token);
+                checks["cohere_fallback_fixture_result"] = fallback.Text;
+                Check("cohere_fallback_whisper_country", fallback.Engine == SpeechEngine.Whisper && fallback.Text.ToLowerInvariant().Contains("country"));
+                Check("cohere_failed_folder_not_retried", !transcriber.Health.ShouldTry(brokenFolder) && transcriber.Health.ShouldTry(cohereFolder));
                 // The fallback is logged as a fixed code with the exception type only: no transcript words in sona.log.
                 string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sona", "sona.log");
                 string logged = File.Exists(log) ? await File.ReadAllTextAsync(log) : "";
-                Check("parakeet_fallback_logged_code_no_text", logged.Contains(SpeechEngines.ParakeetLoadFailed, StringComparison.Ordinal)
+                Check("cohere_fallback_logged_code_no_text", logged.Contains(SpeechEngines.CohereLoadFailed, StringComparison.Ordinal)
                     && !new[] { "country", "americans", "fellow" }.Any(word => logged.Contains(word, StringComparison.OrdinalIgnoreCase)));
-                var reloaded = await transcriber.TranscribeAsync(fixtureBytes, englishRoute, parakeetCancellation.Token);
-                Check("parakeet_reload_after_fallback", reloaded.Engine == SpeechEngine.Parakeet && reloaded.Text.ToLowerInvariant().Contains("country"));
-                var other = await transcriber.TranscribeAsync(fixtureBytes, new SpeechRoute(model, "auto", null), parakeetCancellation.Token);
+                var reloaded = await transcriber.TranscribeAsync(fixtureBytes, englishRoute, cohereCancellation.Token);
+                Check("cohere_reload_after_fallback", reloaded.Engine == SpeechEngine.Cohere && reloaded.Text.ToLowerInvariant().Contains("country"));
+                var other = await transcriber.TranscribeAsync(fixtureBytes, new SpeechRoute(model, "auto", null), cohereCancellation.Token);
                 Check("whisper_backup_auto_route", other.Engine == SpeechEngine.Whisper && other.Text.ToLowerInvariant().Contains("country"));
                 // Silence check on Windows, fed the way AudioRecorder feeds it: interleaved samples at the file's format.
                 using (var reader = new WaveFileReader(new MemoryStream(fixtureBytes, false)))
@@ -461,7 +461,7 @@ internal static class WindowsSelfTest
 
     // ---- Pipeline parity checks (0.4.0 parity pass) ----
     // Windows-only proof for the dictation pipeline changes whose rules Sona.Core.Tests covers off Windows: the shared
-    // 16 kHz conversion and speech check on the fixture, a busy Parakeet sending the dictation to Whisper, the warmed
+    // 16 kHz conversion and speech check on the fixture, a busy Cohere sending the dictation to Whisper, the warmed
     // first decode, and the bridge accepting strict mode. Runs after the existing checks; no microphone, no provider.
     private static async Task TestPipelineAsync(Dictionary<string, object> checks, string output, string? fixture)
     {
@@ -474,27 +474,27 @@ internal static class WindowsSelfTest
         Check("pipeline_shared_conversion_exact_length", samples.Length == (int)Math.Round(frames * (double)SpeechAudio.SampleRate / rate));
         Check("pipeline_speech_check_on_engine_audio", SpeechActivity.Detect(samples, SpeechAudio.SampleRate) && !SpeechActivity.Detect(new float[SpeechAudio.SampleRate * 2], SpeechAudio.SampleRate));
         string models = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!, "models");
-        string englishModel = Path.Combine(models, SpeechModels.English.FileName), parakeetFolder = Path.Combine(models, SpeechModels.Parakeet.FolderName);
-        var route = new SpeechRoute(englishModel, SpeechModels.WhisperLanguage(SpeechModels.English, "en"), parakeetFolder);
+        string englishModel = Path.Combine(models, SpeechModels.English.FileName), cohereFolder = Path.Combine(models, SpeechModels.Cohere.FolderName);
+        var route = new SpeechRoute(englishModel, SpeechModels.WhisperLanguage(SpeechModels.English, "en"), cohereFolder);
         using var transcriber = new Transcriber();
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        // A dictation that finds Parakeet held (here by its launch load and warm-up) runs on Whisper, never queues.
-        var preload = transcriber.PreloadParakeetAsync(parakeetFolder);
+        // A dictation that finds Cohere held (here by its launch load and warm-up) runs on Whisper, never queues.
+        var preload = transcriber.PreloadCohereAsync(cohereFolder);
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        while (!transcriber.ParakeetBusy && !preload.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(10);
-        if (transcriber.ParakeetBusy)
+        while (!transcriber.CohereBusy && !preload.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(10);
+        if (transcriber.CohereBusy)
         {
             watch.Restart();
             var busy = await transcriber.TranscribeAsync(samples, route, cancellation.Token, null);
             checks["pipeline_busy_whisper_seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 2);
-            Check("pipeline_busy_parakeet_runs_whisper", busy.Engine == SpeechEngine.Whisper && busy.Text.ToLowerInvariant().Contains("country"));
+            Check("pipeline_busy_cohere_runs_whisper", busy.Engine == SpeechEngine.Whisper && busy.Text.ToLowerInvariant().Contains("country"));
         }
-        else checks["pipeline_busy_parakeet_runs_whisper"] = "skipped: the preload finished before the check could see it";
+        else checks["pipeline_busy_cohere_runs_whisper"] = "skipped: the preload finished before the check could see it";
         await preload;
         watch.Restart();
         var warmed = await transcriber.TranscribeAsync(samples, route, cancellation.Token, null);
         checks["pipeline_first_decode_after_warmup_seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 2);
-        Check("pipeline_warmed_parakeet_first_decode", warmed.Engine == SpeechEngine.Parakeet && warmed.Text.ToLowerInvariant().Contains("country"));
+        Check("pipeline_warmed_cohere_first_decode", warmed.Engine == SpeechEngine.Cohere && warmed.Text.ToLowerInvariant().Contains("country"));
         // A recording over 20 s is decoded in pieces cut at pauses: four copies of the fixture with 1 s of silence
         // between them must come back as four sentences, none lost at a cut.
         var gap = new float[SpeechAudio.SampleRate];
@@ -504,7 +504,17 @@ internal static class WindowsSelfTest
         checks["pipeline_long_recording_seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 2);
         checks["pipeline_long_recording_pieces"] = SpeechAudio.SpeechPieces(longRecording).Count;
         int sentences = pieces.Text.ToLowerInvariant().Split("americans").Length - 1;
-        Check("pipeline_long_recording_in_pieces", pieces.Engine == SpeechEngine.Parakeet && SpeechAudio.SpeechPieces(longRecording).Count > 1 && sentences == 4);
+        Check("pipeline_long_recording_in_pieces", pieces.Engine == SpeechEngine.Cohere && SpeechAudio.SpeechPieces(longRecording).Count > 1 && sentences == 4);
+        // Quitting during a decode: the decode gives up and the model is freed well inside the three seconds a quit waits.
+        var interrupted = transcriber.TranscribeAsync([.. longRecording, .. longRecording, .. longRecording], route, cancellation.Token, null);
+        await Task.Delay(1000);
+        bool working = transcriber.CohereBusy;
+        watch.Restart();
+        transcriber.StopCohere();
+        checks["pipeline_quit_stop_seconds"] = Math.Round(watch.Elapsed.TotalSeconds, 2);
+        Check("pipeline_quit_frees_engine", working && !transcriber.CohereBusy && watch.Elapsed < TimeSpan.FromSeconds(3));
+        cancellation.Cancel();
+        try { await interrupted; } catch (OperationCanceledException) { }
         // The bridge takes the strict mode Windows now sends for code editors and terminals.
         string bridge = Path.Combine(AppContext.BaseDirectory, "bridge", "sona-cleanup.mjs");
         string config = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!, "selftest-pipeline-ai.json");

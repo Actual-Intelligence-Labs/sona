@@ -21,16 +21,12 @@ internal sealed class AboutWindow : Window
     internal static string VersionLine => "Version " + Version;
 
     /// Written like the Mac's ThirdPartyCredits.text. The full notices are THIRD-PARTY.md and the licenses folder.
-    /// The Parakeet model is CC BY 4.0, which asks for credit, a link to the license and a note of any changes.
     internal const string Credits =
-        "English speech recognition on this PC uses Parakeet TDT 0.6B v2 by NVIDIA " +
-        "(https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2). Sona downloads a converted copy, not NVIDIA's " +
-        "original files: the int8 ONNX export for sherpa-onnx published by csukuangfj " +
-        "(https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8), converted from NeMo to ONNX " +
-        "with int8 weights. The model is licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), " +
-        "not under Sona's license. NVIDIA does not endorse Sona.\n\n" +
-        "The model runs through sherpa-onnx by k2-fsa (https://github.com/k2-fsa/sherpa-onnx), Apache License 2.0, " +
-        "and ONNX Runtime by Microsoft (https://github.com/microsoft/onnxruntime), MIT License.\n\n" +
+        "English speech recognition on this PC uses Cohere Transcribe 2.0 nano by Cohere Labs " +
+        "(https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano), Apache License 2.0, in the 8-bit copy " +
+        "published by Handy's maker (https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf). It runs " +
+        "through transcribe.cpp (https://github.com/handy-computer/transcribe.cpp), MIT License, the engine of the " +
+        "Handy dictation app. Sona itself does not change the model.\n\n" +
         "Whisper by OpenAI is the backup engine and serves the other languages. Its models run through whisper.cpp " +
         "(https://github.com/ggml-org/whisper.cpp) and Whisper.net (https://github.com/sandrohanea/whisper.net), " +
         "all under the MIT License. Audio capture uses NAudio (https://github.com/naudio/NAudio), MIT License. " +

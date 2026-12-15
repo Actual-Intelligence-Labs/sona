@@ -17,10 +17,10 @@ internal sealed class App : Application
     private string ConfigPath => Path.Combine(data, "settings.json");
     private string AiPath => Path.Combine(data, "ai.json");
     private string ModelPath(SpeechModel model) => Path.Combine(data, "models", model.FileName);
-    private string ParakeetFolder => Path.Combine(data, "models", SpeechModels.Parakeet.FolderName);
-    // English dictation switches to Parakeet only after all of its files verify; until then it runs on Whisper base.en.
-    private bool parakeetVerified;
-    private CancellationTokenSource? parakeetDownload;
+    private string CohereFolder => Path.Combine(data, "models", SpeechModels.Cohere.FolderName);
+    // English dictation switches to Cohere only after all of its files verify; until then it runs on Whisper base.en.
+    private bool cohereVerified;
+    private CancellationTokenSource? cohereDownload;
     // The verified model file dictation runs: the language's own model, or for an English install from before
     // the English-only model, its verified multilingual model until Settings downloads base.en.
     private SpeechModel? activeModel;
@@ -185,14 +185,14 @@ internal sealed class App : Application
             else if (wanted != SpeechModels.Multilingual && await VerifiedDownloader.IsValidAsync(ModelPath(SpeechModels.Multilingual), SpeechModels.Multilingual.Download))
                 activeModel = SpeechModels.Multilingual;
             ready = activeModel != null;
-            bool wantsParakeet = SpeechEngines.Preferred(settings.Language) == SpeechEngine.Parakeet;
-            // Hashing about 661 MB runs off the UI thread.
-            parakeetVerified = wantsParakeet && await Task.Run(() => VerifiedDownloader.IsValidAsync(ParakeetFolder, SpeechModels.Parakeet));
-            if (parakeetVerified) _ = transcriber.PreloadParakeetAsync(ParakeetFolder);
-            if (activeModel == wanted && (!wantsParakeet || parakeetVerified)) ResumeShortcut();
+            bool wantsCohere = SpeechEngines.Preferred(settings.Language) == SpeechEngine.Cohere;
+            // Hashing about 528 MB runs off the UI thread.
+            cohereVerified = wantsCohere && await Task.Run(() => VerifiedDownloader.IsValidAsync(CohereFolder, SpeechModels.Cohere));
+            if (cohereVerified) _ = transcriber.PreloadCohereAsync(CohereFolder);
+            if (activeModel == wanted && (!wantsCohere || cohereVerified)) ResumeShortcut();
             // Migration: dictation keeps working on the verified Whisper model; Save in Settings fetches what is missing.
-            else if (ready && activeModel == wanted) OpenSettings($"Sona now uses NVIDIA Parakeet as its English engine, with Whisper as the backup. Save to download it once (about {SpeechModels.Parakeet.TotalSize / 1_000_000} MB, in the background). Until it is verified, dictation keeps using Whisper.");
-            else if (ready) OpenSettings("Sona now uses Whisper's English-only model as the English backup and NVIDIA Parakeet as the English engine. Save to download them once (about 148 MB, then about " + SpeechModels.Parakeet.TotalSize / 1_000_000 + " MB in the background). Until then, dictation keeps using the current model.");
+            else if (ready && activeModel == wanted) OpenSettings($"Sona has a new, more accurate English engine, Cohere Transcribe, with Whisper as the backup. Save to download it once (about {SpeechModels.Cohere.TotalSize / 1_000_000} MB, in the background). Until it is verified, dictation keeps using Whisper.");
+            else if (ready) OpenSettings("Sona now uses Cohere Transcribe as the English engine and Whisper's English-only model as its backup. Save to download them once (about 148 MB, then about " + SpeechModels.Cohere.TotalSize / 1_000_000 + " MB in the background). Until then, dictation keeps using the current model.");
             else OpenSettings();
         }
         catch { OpenSettings(); }
@@ -262,35 +262,37 @@ internal sealed class App : Application
             throw;
         }
         settings = next; activeModel = speech; ready = true;
-        if (SpeechEngines.Preferred(next.Language) == SpeechEngine.Parakeet) StartParakeetDownload();
-        else { parakeetDownload?.Cancel(); parakeetVerified = false; transcriber.ReleaseParakeet(); }
+        if (SpeechEngines.Preferred(next.Language) == SpeechEngine.Cohere) StartCohereDownload();
+        else { cohereDownload?.Cancel(); cohereVerified = false; transcriber.ReleaseCohere(); }
     }
-    // Runs after the user saved Settings, never before. Dictation stays on Whisper until every Parakeet file verifies.
-    private void StartParakeetDownload()
+    // Runs after the user saved Settings, never before. Dictation stays on Whisper until every Cohere file verifies.
+    private void StartCohereDownload()
     {
-        parakeetDownload?.Cancel();
-        var cancellation = parakeetDownload = new CancellationTokenSource();
-        _ = DownloadParakeetAsync(cancellation.Token);
+        cohereDownload?.Cancel();
+        var cancellation = cohereDownload = new CancellationTokenSource();
+        _ = DownloadCohereAsync(cancellation.Token);
     }
-    private async Task DownloadParakeetAsync(CancellationToken cancellation)
+    private async Task DownloadCohereAsync(CancellationToken cancellation)
     {
-        bool wasVerified = parakeetVerified;
+        bool wasVerified = cohereVerified;
         try
         {
-            // Off the UI thread: about 661 MB to fetch and hash. Files that already verify are kept.
-            string folder = ParakeetFolder;
-            await Task.Run(() => new VerifiedDownloader(http).DownloadAsync(folder, SpeechModels.Parakeet, null, cancellation), cancellation);
-            if (cancellation.IsCancellationRequested || quitting || SpeechEngines.Preferred(settings.Language) != SpeechEngine.Parakeet) return;
-            await transcriber.PreloadParakeetAsync(folder);
-            parakeetVerified = true;
+            // Off the UI thread: about 528 MB to fetch and hash. Files that already verify are kept.
+            string folder = CohereFolder;
+            await Task.Run(() => new VerifiedDownloader(http).DownloadAsync(folder, SpeechModels.Cohere, null, cancellation), cancellation);
+            if (cancellation.IsCancellationRequested || quitting || SpeechEngines.Preferred(settings.Language) != SpeechEngine.Cohere) return;
+            await transcriber.PreloadCohereAsync(folder);
+            cohereVerified = true;
+            // The model up to 0.4.0 is never used again and takes 661 MB.
+            if (transcriber.Health.ShouldTry(folder)) { try { Directory.Delete(Path.Combine(data, "models", SpeechModels.RetiredFolder), true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
             // A load failure is already logged and leaves English on Whisper; only a working switch is announced.
-            if (!wasVerified && !quitting && transcriber.Health.ShouldTry(folder)) Notify("English dictation now uses NVIDIA Parakeet. Whisper stays as the backup.");
+            if (!wasVerified && !quitting && transcriber.Health.ShouldTry(folder)) Notify("English dictation now uses Cohere Transcribe. Whisper stays as the backup.");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception e)
         {
-            Log(SpeechEngines.ParakeetDownloadFailed, e);
-            if (!quitting) Notify("The Parakeet download did not finish. English dictation keeps using Whisper. Save Settings to try again.");
+            Log(SpeechEngines.CohereDownloadFailed, e);
+            if (!quitting) Notify("The speech model download did not finish. English dictation keeps using Whisper. Save Settings to try again.");
         }
     }
     // The Mac's gesture (AppState.handle): the press starts recording, a release after the hold threshold or the tap
@@ -375,8 +377,8 @@ internal sealed class App : Application
             if (!SpeechActivity.Detect(samples, SpeechAudio.SampleRate)) { sessionFailure = "No speech was detected."; return; }
             operation!.CancelAfter(TimeSpan.FromSeconds(120));
             var speech = activeModel ?? SpeechModels.For(settings.Language);
-            bool onParakeet = SpeechEngines.ForDictation(settings.Language, parakeetVerified) == SpeechEngine.Parakeet;
-            var route = new SpeechRoute(ModelPath(speech), SpeechModels.WhisperLanguage(speech, settings.Language), onParakeet ? ParakeetFolder : null);
+            bool onCohere = SpeechEngines.ForDictation(settings.Language, cohereVerified) == SpeechEngine.Cohere;
+            var route = new SpeechRoute(ModelPath(speech), SpeechModels.WhisperLanguage(speech, settings.Language), onCohere ? CohereFolder : null);
             var text = (await transcriber.TranscribeAsync(samples, route, operation.Token, late => Dispatcher.BeginInvoke(() => KeepLate(id, late)))).Text;
             if (string.IsNullOrWhiteSpace(text)) { sessionFailure = "No speech was detected."; return; }
             // The exact raw transcript stays in Copy last dictation whatever happens to cleanup or the paste.
@@ -421,7 +423,7 @@ internal sealed class App : Application
             Reset();
         }
     }
-    // A transcript that arrived after its dictation stopped waiting (Parakeet past its limit, or the session past its
+    // A transcript that arrived after its dictation stopped waiting (Cohere past its limit, or the session past its
     // budget) goes to Copy last dictation only, never into whatever is focused now, unless the dictation already
     // delivered text or a newer one has (the Mac's retainLate).
     private void KeepLate(int id, string text)
@@ -592,9 +594,10 @@ internal sealed class App : Application
     }
     private async Task QuitAsync()
     {
-        quitting = true; hotkey?.Disable(); parakeetDownload?.Cancel(); await CancelAsync();
+        quitting = true; hotkey?.Disable(); cohereDownload?.Cancel(); await CancelAsync();
         SystemEvents.SessionSwitch -= OnSessionSwitch; SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-        // Native inference receives cancellation. Do not dispose its factory while a call is active.
+        // Native inference receives cancellation. Do not dispose Whisper's factory while a call is active.
+        transcriber.StopCohere();
         if (!busy) transcriber.Dispose();
         panel?.Close(); tray?.Dispose(); idleIcon?.Dispose(); activeIcon?.Dispose(); startCue?.Dispose(); stopCue?.Dispose(); hotkey?.Dispose(); http.Dispose(); instance?.Dispose();
         Shutdown();

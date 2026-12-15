@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    # The self-test also downloads Parakeet (about 661 MB) and runs it, on top of the two Whisper models.
+    # The self-test also downloads Cohere Transcribe (about 528 MB) and runs it, on top of the two Whisper models.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

@@ -4,22 +4,22 @@ using Sona.Core;
 
 namespace Sona.Windows;
 
-/// What one dictation runs on: Whisper always (the backup), and Parakeet first when its verified folder is given.
-internal sealed record SpeechRoute(string WhisperModelPath, string WhisperLanguage, string? ParakeetFolder);
+/// What one dictation runs on: Whisper always (the backup), and Cohere first when its verified folder is given.
+internal sealed record SpeechRoute(string WhisperModelPath, string WhisperLanguage, string? CohereFolder);
 internal sealed record Transcript(string Text, SpeechEngine Engine);
 
 internal sealed class Transcriber : IDisposable
 {
     private static int Threads => Math.Max(1, Math.Min(Environment.ProcessorCount - 1, 6));
-    // Parakeet stays loaded between dictations. Its native decode cannot be interrupted, so one gate serializes
+    // Cohere stays loaded between dictations. A dictation does not interrupt its native decode, so one gate serializes
     // load, decode and release. A dictation stops waiting at its time limit or on cancel while the decode it started
     // finishes on its own, and a dictation that finds the gate held runs on Whisper instead of queueing.
-    private readonly EngineGate parakeetGate = new();
-    private ParakeetRecognizer? parakeet;
-    private readonly ParakeetHealth parakeetHealth = new();
-    public ParakeetHealth Health => parakeetHealth;
-    /// A load, warm-up, release or overrun decode holds Parakeet; a dictation now runs on Whisper.
-    internal bool ParakeetBusy => parakeetGate.Busy;
+    private readonly EngineGate cohereGate = new();
+    private CohereRecognizer? cohere;
+    private readonly CohereHealth cohereHealth = new();
+    public CohereHealth Health => cohereHealth;
+    /// A load, warm-up, release or overrun decode holds Cohere; a dictation now runs on Whisper.
+    internal bool CohereBusy => cohereGate.Busy;
 
     /// A WAV recording, through the one conversion both engines share.
     public Task<Transcript> TranscribeAsync(byte[] recording, SpeechRoute route, CancellationToken cancellation) =>
@@ -28,58 +28,65 @@ internal sealed class Transcriber : IDisposable
         TranscribeAsync(SpeechAudio.Mono16k(recording), modelPath, language, cancellation);
 
     /// Both engines hear the same 16 kHz mono samples (SpeechAudio.Mono16k).
-    /// Parakeet first when the route has it and it has not failed; on a load or decode failure that dictation runs on
-    /// Whisper. Failures are logged as fixed codes with the exception type only, never text. Parakeet gets
-    /// DictationDeadlines.ParakeetLimit; past it, or while an earlier decode still holds Parakeet, Whisper transcribes the
-    /// same samples. A Parakeet result that arrives after this call stopped waiting for it goes to late.
+    /// Cohere first when the route has it and it has not failed; on a load or decode failure that dictation runs on
+    /// Whisper. Failures are logged as fixed codes with the exception type only, never text. Cohere gets
+    /// DictationDeadlines.CohereLimit; past it, or while an earlier decode still holds Cohere, Whisper transcribes the
+    /// same samples. A Cohere result that arrives after this call stopped waiting for it goes to late.
     public async Task<Transcript> TranscribeAsync(float[] samples, SpeechRoute route, CancellationToken cancellation, Action<string>? late)
     {
-        if (route.ParakeetFolder != null && parakeetHealth.ShouldTry(route.ParakeetFolder))
+        if (route.CohereFolder != null && cohereHealth.ShouldTry(route.CohereFolder))
         {
             try
             {
-                string? text = await TranscribeParakeetAsync(samples, route.ParakeetFolder, cancellation, late);
-                if (text != null) return new(text, SpeechEngine.Parakeet);
+                string? text = await TranscribeCohereAsync(samples, route.CohereFolder, cancellation, late);
+                if (text != null) return new(text, SpeechEngine.Cohere);
             }
             catch (Exception e) when (SpeechEngines.FallBackToWhisper(e, cancellation.IsCancellationRequested))
             {
-                App.Log(e is ParakeetLoadException ? SpeechEngines.ParakeetLoadFailed : SpeechEngines.ParakeetDecodeFailed, e.InnerException ?? e);
+                App.Log(e is CohereLoadException ? SpeechEngines.CohereLoadFailed : SpeechEngines.CohereDecodeFailed, e.InnerException ?? e);
             }
         }
         return new(await TranscribeAsync(samples, route.WhisperModelPath, route.WhisperLanguage, cancellation), SpeechEngine.Whisper);
     }
 
-    /// Loads and warms Parakeet ahead of the first dictation, off the UI thread, so that dictation does not wait for
+    /// Loads and warms Cohere ahead of the first dictation, off the UI thread, so that dictation does not wait for
     /// it. A load failure is logged and marks the folder failed, so English keeps running on Whisper.
-    public Task PreloadParakeetAsync(string folder) => Task.Run(async () =>
+    public Task PreloadCohereAsync(string folder) => Task.Run(async () =>
     {
-        if (!parakeetHealth.ShouldTry(folder)) return;
-        await parakeetGate.RunAsync(() =>
+        if (!cohereHealth.ShouldTry(folder)) return;
+        await cohereGate.RunAsync(() =>
         {
-            ParakeetRecognizer engine;
+            CohereRecognizer engine;
             try { engine = Load(folder); }
-            catch (ParakeetLoadException e) { App.Log(SpeechEngines.ParakeetLoadFailed, e.InnerException ?? e); return; }
-            // One short silent decode, like the Mac's load, so the first dictation does not pay for ONNX Runtime's
+            catch (CohereLoadException e) { App.Log(SpeechEngines.CohereLoadFailed, e.InnerException ?? e); return; }
+            // One short silent decode, like the Mac's load, so the first dictation does not pay for the engine's
             // first-run setup. A failure here drops the recognizer the same way a failed dictation decode does.
             try { engine.Transcribe(new float[SpeechAudio.SampleRate]); }
             catch (Exception e)
             {
-                App.Log(SpeechEngines.ParakeetDecodeFailed, e);
-                parakeetHealth.DecodeFailed(folder);
+                App.Log(SpeechEngines.CohereDecodeFailed, e);
+                cohereHealth.DecodeFailed(folder);
                 try { engine.Dispose(); } catch { }
-                parakeet = null;
+                cohere = null;
             }
         });
     });
 
-    /// Frees the loaded Parakeet model, for a switch away from English. Skipped while a decode still runs.
-    public void ReleaseParakeet() => parakeetGate.TryRun(() => { parakeet?.Dispose(); parakeet = null; });
+    /// Frees the loaded Cohere model, for a switch away from English. Skipped while a decode still runs.
+    public void ReleaseCohere() => cohereGate.TryRun(() => { cohere?.Dispose(); cohere = null; });
 
-    /// Null when Parakeet is busy or ran past its limit: the caller runs Whisper.
-    private async Task<string?> TranscribeParakeetAsync(float[] samples, string folder, CancellationToken cancellation, Action<string>? late)
+    /// For a quit: a decode in hand gives up, then the model is freed, so the process never exits with the engine at work.
+    public void StopCohere()
+    {
+        cohere?.Stop();
+        cohereGate.TryRun(() => { cohere?.Dispose(); cohere = null; }, TimeSpan.FromSeconds(3));
+    }
+
+    /// Null when Cohere is busy or ran past its limit: the caller runs Whisper.
+    private async Task<string?> TranscribeCohereAsync(float[] samples, string folder, CancellationToken cancellation, Action<string>? late)
     {
         int abandoned = 0;
-        var run = await parakeetGate.RunBoundedAsync(decoding =>
+        var run = await cohereGate.RunBoundedAsync(decoding =>
         {
             var engine = Load(folder);
             decoding();
@@ -88,36 +95,36 @@ internal sealed class Transcriber : IDisposable
             {
                 // The recognizer may be in a bad state: drop it, reload on the next dictation. A decode that already
                 // ran out of time was counted then.
-                if (Volatile.Read(ref abandoned) == 0) parakeetHealth.DecodeFailed(folder);
+                if (Volatile.Read(ref abandoned) == 0) cohereHealth.DecodeFailed(folder);
                 try { engine.Dispose(); } catch { }
-                parakeet = null;
+                cohere = null;
                 throw;
             }
-        }, DictationDeadlines.ParakeetLoad, DictationDeadlines.ParakeetLimit(samples.Length / (double)SpeechAudio.SampleRate), cancellation, text =>
+        }, DictationDeadlines.CohereLoad, DictationDeadlines.CohereLimit(samples.Length / (double)SpeechAudio.SampleRate), cancellation, text =>
         {
-            // Late: never a success that would clear the time-out, so a machine too slow for Parakeet stops using it.
+            // Late: never a success that would clear the time-out, so a machine too slow for Cohere stops using it.
             if (!string.IsNullOrWhiteSpace(text)) late?.Invoke(text);
         });
         switch (run.Outcome)
         {
-            case EngineOutcome.Completed: parakeetHealth.Succeeded(folder); return run.Value!;
+            case EngineOutcome.Completed: cohereHealth.Succeeded(folder); return run.Value!;
             case EngineOutcome.TimedOut:
                 Interlocked.Exchange(ref abandoned, 1);
                 // Counted like a failed decode: after MaximumDecodeFailures the folder is left to Whisper.
-                parakeetHealth.DecodeFailed(folder);
-                App.Log(SpeechEngines.ParakeetTimedOut, new TimeoutException());
+                cohereHealth.DecodeFailed(folder);
+                App.Log(SpeechEngines.CohereTimedOut, new TimeoutException());
                 return null;
-            default: return null; // Busy: an earlier decode, a load or a release still holds Parakeet.
+            default: return null; // Busy: an earlier decode, a load or a release still holds Cohere.
         }
     }
 
     // Caller holds the gate.
-    private ParakeetRecognizer Load(string folder)
+    private CohereRecognizer Load(string folder)
     {
-        if (parakeet != null && string.Equals(parakeet.Folder, folder, StringComparison.OrdinalIgnoreCase)) return parakeet;
-        parakeet?.Dispose(); parakeet = null;
-        try { parakeet = new ParakeetRecognizer(folder, Threads); return parakeet; }
-        catch (Exception e) { parakeetHealth.LoadFailed(folder); throw new ParakeetLoadException(e); }
+        if (cohere != null && string.Equals(cohere.Folder, folder, StringComparison.OrdinalIgnoreCase)) return cohere;
+        cohere?.Dispose(); cohere = null;
+        try { cohere = new CohereRecognizer(folder, Threads); return cohere; }
+        catch (Exception e) { cohereHealth.LoadFailed(folder); throw new CohereLoadException(e); }
     }
 
     private WhisperFactory? factory;
@@ -158,9 +165,9 @@ internal sealed class Transcriber : IDisposable
     public void Dispose()
     {
         factory?.Dispose(); factory = null;
-        ReleaseParakeet();
+        StopCohere();
     }
 }
 
-/// Parakeet could not be created for its folder. The dictation falls back to Whisper.
-internal sealed class ParakeetLoadException(Exception inner) : Exception("Parakeet did not load.", inner);
+/// Cohere could not be created for its folder. The dictation falls back to Whisper.
+internal sealed class CohereLoadException(Exception inner) : Exception("Cohere did not load.", inner);

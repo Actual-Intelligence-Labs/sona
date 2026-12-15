@@ -20,20 +20,18 @@ public static class DictationDeadlines
     /// final consonant. The Mac's stopGrace; its audit found 100 to 150 ms enough.
     public static readonly TimeSpan StopGrace = TimeSpan.FromMilliseconds(120);
 
-    /// Longest Parakeet may take before Whisper transcribes the same recording. The Mac's EnginePolicy.parakeetLimit,
-    /// min(10 s, max(3 s, 2 s + seconds / 60)), is sized for Core ML. Windows decodes on the CPU: 0.019 s per recorded
-    /// second at 6 threads on an M5 Max (2026-11-05 engine bench), and a low-power laptop may be ten times slower
-    /// (0.19 s). 0.3 s per recorded second is 1.6 times that slow case and 16 times the measured one. The 6 s base
-    /// covers stream setup and a cold reload of the 650 MB model after a dropped recognizer; a 10 s dictation gets 9 s,
-    /// almost 5 times the slow case. The 45 s cap leaves Whisper most of the 120 s session for a long recording.
-    public static TimeSpan ParakeetLimit(double audioSeconds) =>
-        TimeSpan.FromSeconds(Math.Clamp(ParakeetBaseSeconds + Math.Max(0, audioSeconds) * ParakeetSecondsPerRecordedSecond, ParakeetBaseSeconds, ParakeetCapSeconds));
-    public const double ParakeetBaseSeconds = 6, ParakeetSecondsPerRecordedSecond = 0.3, ParakeetCapSeconds = 45;
+    /// Longest Cohere may take before Whisper transcribes the same recording. Windows decodes on the CPU: 0.03 to
+    /// 0.06 s per recorded second on a busy M5 Max (2026-12-15), and a low-power laptop may be several times slower.
+    /// 0.6 s per recorded second is about ten times the measured speed. The 6 s base covers a cold start. The 60 s cap
+    /// leaves Whisper half of the 120 s session for a long recording.
+    public static TimeSpan CohereLimit(double audioSeconds) =>
+        TimeSpan.FromSeconds(Math.Clamp(CohereBaseSeconds + Math.Max(0, audioSeconds) * CohereSecondsPerRecordedSecond, CohereBaseSeconds, CohereCapSeconds));
+    public const double CohereBaseSeconds = 6, CohereSecondsPerRecordedSecond = 0.6, CohereCapSeconds = 60;
 
-    /// Longest a Parakeet load inside a dictation may take before Whisper runs instead. Loads normally happen at
-    /// launch; this one follows a dropped recognizer. Reading 661 MB from a slow disk at 50 MB/s takes about 13 s
-    /// before ONNX Runtime builds its sessions, so 30 s leaves room without letting a hung load eat the session.
-    public static readonly TimeSpan ParakeetLoad = TimeSpan.FromSeconds(30);
+    /// Longest a Cohere load inside a dictation may take before Whisper runs instead. Loads normally happen at
+    /// launch; this one follows a dropped recognizer. Reading 528 MB from a slow disk at 50 MB/s takes about 11 s,
+    /// so 30 s leaves room without letting a hung load eat the session.
+    public static readonly TimeSpan CohereLoad = TimeSpan.FromSeconds(30);
 }
 
 /// What the panel says when a dictation's work was cancelled. The session budget running out shows the Mac's stall
@@ -65,10 +63,10 @@ public sealed class EngineGate
         finally { gate.Release(); }
     }
 
-    /// Work that runs only if nothing else holds the gate.
-    public bool TryRun(Action work)
+    /// Work that runs only if nothing else holds the gate, or frees it within wait.
+    public bool TryRun(Action work, TimeSpan wait = default)
     {
-        if (!gate.Wait(0)) return false;
+        if (!gate.Wait(wait)) return false;
         try { work(); return true; }
         finally { gate.Release(); }
     }

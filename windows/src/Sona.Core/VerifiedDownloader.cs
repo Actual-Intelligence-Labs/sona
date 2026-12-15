@@ -20,9 +20,11 @@ public static class SpeechModels
 {
     public static readonly SpeechModel Multilingual = new("ggml-base.bin", VerifiedDownloader.BaseModel, false);
     public static readonly SpeechModel English = new("ggml-base.en.bin", VerifiedDownloader.EnglishBaseModel, true);
-    /// NVIDIA Parakeet TDT 0.6B v2, int8, as exported for sherpa-onnx (a converted copy of NVIDIA's model, CC BY 4.0).
-    /// English dictation runs on it once it is verified; Whisper base.en stays the backup.
-    public static readonly ModelBundle Parakeet = new("parakeet-tdt-0.6b-v2-int8", VerifiedDownloader.ParakeetFiles);
+    /// Cohere Transcribe 2.0 nano, 8-bit (Apache-2.0). English dictation runs on it once it is verified; Whisper
+    /// base.en stays the backup.
+    public static readonly ModelBundle Cohere = new("cohere-transcribe-2.0-nano", VerifiedDownloader.CohereFiles);
+    /// The folder of NVIDIA Parakeet, the English model up to Sona 0.4.0. Removed once Cohere works.
+    public const string RetiredFolder = "parakeet-tdt-0.6b-v2-int8";
     public static bool IsEnglish(string? language) => string.Equals(language?.Trim(), "en", StringComparison.OrdinalIgnoreCase);
     /// English gets the English-only base.en model; "auto" and every other language keep multilingual base.
     public static SpeechModel For(string? language) => IsEnglish(language) ? English : Multilingual;
@@ -44,20 +46,15 @@ public sealed class VerifiedDownloader(HttpClient client)
         new Uri("https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin"),
         147964211, "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002");
 
-    // Parakeet TDT 0.6B v2 int8 for sherpa-onnx, pinned to commit 1ab9323565ddb038682214b292f588070a538ce2 of
-    // https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8 (license cc-by-4.0 on the model card).
-    // The three ONNX files' sizes and SHA-256 are their Git LFS metadata (lfs.size and lfs.oid), read 2026-11-04 from
-    // https://huggingface.co/api/models/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/paths-info/1ab9323565ddb038682214b292f588070a538ce2
-    // and identical at the earlier commit b9bd32696df49cbb1e7e499238a22804c82f9ef7. tokens.txt is a plain Git file:
-    // its SHA-256 was computed from the pinned resolve URL on 2026-11-04, and its Git blob id matched the API's oid
-    // f0742785f6073e80b911964c455b05f3609bf23b.
-    private const string ParakeetRoot = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/";
-    public static readonly IReadOnlyList<ModelFile> ParakeetFiles =
+    // Cohere Transcribe 2.0 nano, the 8-bit GGUF copy published by Handy's maker, pinned to one commit of
+    // https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf (license apache-2.0 on the model card).
+    // Size and SHA-256 are the file's Git LFS metadata, read 2026-12-15 from that repository's paths-info API at the
+    // pinned commit, and match the file the accuracy bench ran on.
+    public static readonly IReadOnlyList<ModelFile> CohereFiles =
     [
-        new("encoder.int8.onnx", new(new Uri(ParakeetRoot + "encoder.int8.onnx"), 652184296, "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab")),
-        new("decoder.int8.onnx", new(new Uri(ParakeetRoot + "decoder.int8.onnx"), 7257753, "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e")),
-        new("joiner.int8.onnx", new(new Uri(ParakeetRoot + "joiner.int8.onnx"), 1739080, "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2")),
-        new("tokens.txt", new(new Uri(ParakeetRoot + "tokens.txt"), 9384, "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d")),
+        new("cohere-transcribe-2.0-nano-Q8_0.gguf", new(
+            new Uri("https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf"),
+            527797280, "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89")),
     ];
 
     /// True only when every file of the bundle is present with its pinned size and SHA-256.

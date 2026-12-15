@@ -72,11 +72,11 @@ public static class SpeechAudio
         return output;
     }
 
-    /// Where one long 16 kHz recording is cut into pieces that Parakeet decodes one at a time, as (start, length).
-    /// Measured 2026-11-05 on 18 recordings of 250 to 300 s: one pass dropped a whole sentence in 3 of 12 and peaked
+    /// Where one long 16 kHz recording is cut into pieces that the engine decodes one at a time, as (start, length).
+    /// Measured with the former engine, Parakeet, 2026-11-05 on 18 recordings of 250 to 300 s: one pass dropped a whole sentence in 3 of 12 and peaked
     /// at 4.2 GB; cutting at the quietest 0.3 s between 10 and 20 s after the previous cut lost nothing, scored
-    /// 3.09% WER against 3.21% for the clips decoded one by one, and peaked at 1.95 GB. The Mac's Parakeet (FluidAudio)
-    /// also splits long audio into windows. A recording of 20 s or less stays one piece, and no cut leaves a last
+    /// 3.09% WER against 3.21% for the clips decoded one by one, and peaked at 1.95 GB. The Mac
+    /// also cuts long audio at pauses. A recording of 20 s or less stays one piece, and no cut leaves a last
     /// piece under 1 s, which would be too short for the model's features.
     public static IReadOnlyList<(int Start, int Length)> SpeechPieces(ReadOnlySpan<float> samples)
     {

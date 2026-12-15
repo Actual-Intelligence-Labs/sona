@@ -1,0 +1,17 @@
+Cohere Transcribe 2.0 nano speech recognition model
+
+Creator: Cohere Labs
+Original model: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+License: Apache License 2.0
+License text: https://www.apache.org/licenses/LICENSE-2.0
+
+Sona does not include the model. For English dictation it downloads an 8-bit GGUF copy
+published by Handy's maker (changes: converted to GGUF, 8-bit weights), at
+https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf
+and pinned to commit e964315c3683c5c767418452ccce0819f455ac11:
+
+  cohere-transcribe-2.0-nano-Q8_0.gguf  527797280 bytes
+  SHA256 2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89
+
+The model is provided as is, without warranties. Cohere does not endorse Sona.
+Sona's own license does not apply to this model.

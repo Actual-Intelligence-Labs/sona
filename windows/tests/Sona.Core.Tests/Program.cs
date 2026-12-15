@@ -442,42 +442,37 @@ Check(new[] { SpeechModels.English, SpeechModels.Multilingual }.All(m => m.Downl
     && m.Download.Url.AbsolutePath == "/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" + m.FileName), "both models download from the same pinned whisper.cpp revision");
 Check(SpeechModels.WhisperLanguage(SpeechModels.English, "en") == "en" && SpeechModels.WhisperLanguage(SpeechModels.English, "EN") == "en"
     && SpeechModels.WhisperLanguage(SpeechModels.Multilingual, "auto") == "auto" && SpeechModels.WhisperLanguage(SpeechModels.Multilingual, "fr") == "fr", "English-only model always hears en");
-// Phase B: English runs on Parakeet once verified; Whisper is the backup and the engine for auto and other languages.
-Check(SpeechEngines.Preferred("en") == SpeechEngine.Parakeet && SpeechEngines.Preferred(" EN ") == SpeechEngine.Parakeet
-    && SpeechEngines.Preferred(new AppSettings().Language) == SpeechEngine.Parakeet, "English prefers Parakeet");
+// Phase B: English runs on Cohere once verified; Whisper is the backup and the engine for auto and other languages.
+Check(SpeechEngines.Preferred("en") == SpeechEngine.Cohere && SpeechEngines.Preferred(" EN ") == SpeechEngine.Cohere
+    && SpeechEngines.Preferred(new AppSettings().Language) == SpeechEngine.Cohere, "English prefers Cohere");
 Check(SpeechEngines.Preferred("auto") == SpeechEngine.Whisper && SpeechEngines.Preferred("fr") == SpeechEngine.Whisper
     && SpeechEngines.Preferred("de") == SpeechEngine.Whisper && SpeechEngines.Preferred(null) == SpeechEngine.Whisper && SpeechEngines.Preferred("") == SpeechEngine.Whisper, "auto and other languages stay on Whisper");
-Check(SpeechEngines.ForDictation("en", parakeetVerified: false) == SpeechEngine.Whisper && SpeechEngines.ForDictation("en", parakeetVerified: true) == SpeechEngine.Parakeet,
-    "English dictates on Whisper until Parakeet is verified, then switches");
-Check(SpeechEngines.ForDictation("auto", true) == SpeechEngine.Whisper && SpeechEngines.ForDictation("ja", true) == SpeechEngine.Whisper, "a verified Parakeet never takes auto or other languages");
+Check(SpeechEngines.ForDictation("en", cohereVerified: false) == SpeechEngine.Whisper && SpeechEngines.ForDictation("en", cohereVerified: true) == SpeechEngine.Cohere,
+    "English dictates on Whisper until Cohere is verified, then switches");
+Check(SpeechEngines.ForDictation("auto", true) == SpeechEngine.Whisper && SpeechEngines.ForDictation("ja", true) == SpeechEngine.Whisper, "a verified Cohere never takes auto or other languages");
 Check(SpeechModels.For("en") == SpeechModels.English, "English keeps base.en as its Whisper backup");
 Check(SpeechEngines.FallBackToWhisper(new InvalidDataException(), cancelled: false) && SpeechEngines.FallBackToWhisper(new DllNotFoundException(), false)
-    && SpeechEngines.FallBackToWhisper(new SEHException(), false), "a Parakeet load or decode failure runs that dictation on Whisper");
+    && SpeechEngines.FallBackToWhisper(new SEHException(), false), "a Cohere load or decode failure runs that dictation on Whisper");
 Check(!SpeechEngines.FallBackToWhisper(new OperationCanceledException(), false) && !SpeechEngines.FallBackToWhisper(new TaskCanceledException(), false)
     && !SpeechEngines.FallBackToWhisper(new InvalidDataException(), cancelled: true), "a cancelled dictation is not retried on Whisper");
-Check(new[] { SpeechEngines.ParakeetLoadFailed, SpeechEngines.ParakeetDecodeFailed, SpeechEngines.ParakeetDownloadFailed }.All(code => System.Text.RegularExpressions.Regex.IsMatch(code, "^[a-z_]+$")),
-    "Parakeet failures log fixed codes");
-var health = new ParakeetHealth();
-Check(health.ShouldTry("A") && health.ShouldTry("B"), "Parakeet is tried until it fails");
+Check(new[] { SpeechEngines.CohereLoadFailed, SpeechEngines.CohereDecodeFailed, SpeechEngines.CohereDownloadFailed }.All(code => System.Text.RegularExpressions.Regex.IsMatch(code, "^[a-z_]+$")),
+    "Cohere failures log fixed codes");
+var health = new CohereHealth();
+Check(health.ShouldTry("A") && health.ShouldTry("B"), "Cohere is tried until it fails");
 health.LoadFailed("A");
 Check(!health.ShouldTry("A") && !health.ShouldTry("a") && health.ShouldTry("B"), "a folder that failed to load is not retried this session; others still are");
-for (int i = 1; i < ParakeetHealth.MaximumDecodeFailures; i++) health.DecodeFailed("B");
+for (int i = 1; i < CohereHealth.MaximumDecodeFailures; i++) health.DecodeFailed("B");
 Check(health.ShouldTry("B"), "a failed decode retries a fresh load next time");
-health.Succeeded("B"); for (int i = 1; i < ParakeetHealth.MaximumDecodeFailures; i++) health.DecodeFailed("B");
+health.Succeeded("B"); for (int i = 1; i < CohereHealth.MaximumDecodeFailures; i++) health.DecodeFailed("B");
 Check(health.ShouldTry("B"), "a success resets the decode failure count");
 health.DecodeFailed("B");
-Check(!health.ShouldTry("B"), $"{ParakeetHealth.MaximumDecodeFailures} decode failures in a row leave the folder to Whisper");
-// The pinned Parakeet bundle: four plain files from one Hugging Face commit, with LFS sizes and SHA-256.
-var parakeet = SpeechModels.Parakeet;
-Check(parakeet.Files.Select(f => f.Name).SequenceEqual(new[] { "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt" }), "Parakeet bundle has its four files");
-Check(parakeet.Files.All(f => Path.GetFileName(f.Name) == f.Name && f.Download.Url.Scheme == "https" && f.Download.Url.Host == "huggingface.co"
-    && f.Download.Url.AbsolutePath == "/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/" + f.Name
-    && f.Download.Sha256.Length == 64 && f.Download.Size > 0), "Parakeet files download from one pinned commit");
-Check(parakeet.Files[0].Download is { Size: 652184296, Sha256: "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab" }
-    && parakeet.Files[1].Download is { Size: 7257753, Sha256: "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e" }
-    && parakeet.Files[2].Download is { Size: 1739080, Sha256: "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2" }
-    && parakeet.Files[3].Download is { Size: 9384, Sha256: "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d" }
-    && parakeet.TotalSize == 661190513, "Parakeet sizes and SHA-256 match the pinned LFS metadata");
+Check(!health.ShouldTry("B"), $"{CohereHealth.MaximumDecodeFailures} decode failures in a row leave the folder to Whisper");
+// The pinned Cohere model: one file from one Hugging Face commit, with its LFS size and SHA-256.
+var cohere = SpeechModels.Cohere;
+Check(cohere.Files.Count == 1 && cohere.Files[0] is { Name: "cohere-transcribe-2.0-nano-Q8_0.gguf", Download: { Size: 527797280, Sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89" } }
+    && cohere.Files[0].Download.Url.AbsoluteUri == "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/" + cohere.Files[0].Name,
+    "Cohere is pinned to one commit, size and SHA-256");
+Check(SpeechModels.RetiredFolder != cohere.FolderName, "the retired model's folder is not the one in use");
 string bundleTemp = Path.Combine(Path.GetTempPath(), "sona-bundle-" + Guid.NewGuid().ToString("N"));
 try
 {
@@ -658,10 +653,7 @@ var fourWav = SpeechAudio.Mono16k(Wav(NAudio.Wave.WaveFormat.CreateIeeeFloatWave
 Check(fourWav.Length == 32000 && Math.Abs(ToneDb(fourWav, 1000) + 12.04) < 0.1, "a 4-channel 48 kHz float WAV becomes 16 kHz mono at the right level");
 var stereoWav = SpeechAudio.Mono16k(Wav(new NAudio.Wave.WaveFormat(44100, 16, 2), Channels(Tone(1000, 44100, 2), Tone(1000, 44100, 2))));
 Check(stereoWav.Length == 32000 && Math.Abs(ToneDb(stereoWav, 1000)) < 0.1, "a 16-bit stereo 44.1 kHz WAV becomes 16 kHz mono at the right level");
-Check(ParakeetText.Tidy("the price range is$20,000 to$40,000.") == "the price range is $20,000 to $40,000.", "Parakeet dollar amounts get their space back");
-Check(ParakeetText.Tidy("That was expensive.$500 for one chair. Really?$20!$30 (tax included)$40 [est.]$9") == "That was expensive. $500 for one chair. Really? $20! $30 (tax included) $40 [est.] $9", "a dollar amount after sentence punctuation or a closing bracket gets its space back");
-Check(ParakeetText.Tidy("It costs $5, or,$6 and $7.50") == "It costs $5, or, $6 and $7.50" && ParakeetText.Tidy("echo $HOME and 5$") == "echo $HOME and 5$", "a spaced dollar, a shell variable and a trailing sign are left alone");
-// Long recordings: Parakeet decodes pieces cut at the quietest 0.3 s between 10 and 20 s after the previous cut.
+// Long recordings: Cohere decodes pieces cut at the quietest 0.3 s between 10 and 20 s after the previous cut.
 float[] Speechy(double seconds, params (double From, double To)[] quiet)
 {
     var x = new float[(int)(seconds * 16000)];
@@ -716,11 +708,11 @@ var quiet = PinkNoise(48000 * 2, -70); int at = -1; live = new LiveAudio(48000, 
 for (int i = 0; i < quiet.Length; i++) if (live.Add(quiet[i])) { fired++; if (at < 0) at = i; }
 Check(fired == 1 && live.Heard && at == 48 * 30 * 2 - 1, "the first 30 ms window of real room sound is live, once");
 
-// Parakeet time limit (parity P-F11): busy or past the limit means Whisper; a late result is kept, not dropped.
-Check(DictationDeadlines.ParakeetLimit(0) == TimeSpan.FromSeconds(6) && DictationDeadlines.ParakeetLimit(-5) == TimeSpan.FromSeconds(6), "Parakeet gets at least 6 s");
-Check(DictationDeadlines.ParakeetLimit(10) == TimeSpan.FromSeconds(9), "a 10 s dictation gets 9 s, almost 5 times a laptop ten times slower than the bench");
-Check(DictationDeadlines.ParakeetLimit(120) <= TimeSpan.FromSeconds(45) && DictationDeadlines.ParakeetLimit(120) >= TimeSpan.FromSeconds(120 * 0.019 * 10 * 1.5), "a 120 s recording gets 1.5 times the slow laptop and leaves Whisper most of the session");
-Check(DictationDeadlines.ParakeetLimit(1000) == TimeSpan.FromSeconds(45), "the Parakeet limit is capped at 45 s");
+// Cohere time limit (parity P-F11): busy or past the limit means Whisper; a late result is kept, not dropped.
+Check(DictationDeadlines.CohereLimit(0) == TimeSpan.FromSeconds(6) && DictationDeadlines.CohereLimit(-5) == TimeSpan.FromSeconds(6), "Cohere gets at least 6 s");
+Check(DictationDeadlines.CohereLimit(10) == TimeSpan.FromSeconds(12), "a 10 s dictation gets 12 s");
+Check(DictationDeadlines.CohereLimit(120) == TimeSpan.FromSeconds(60), "a long recording leaves Whisper half of the session");
+Check(DictationDeadlines.CohereLimit(1000) == TimeSpan.FromSeconds(60), "the Cohere limit is capped at 60 s");
 var engineGate = new EngineGate();
 var quick = await engineGate.RunBoundedAsync(() => "text", TimeSpan.FromSeconds(5), CancellationToken.None);
 Check(quick.Outcome == EngineOutcome.Completed && quick.Value == "text" && !engineGate.Busy, "a decode inside its limit returns its text and frees the engine");
