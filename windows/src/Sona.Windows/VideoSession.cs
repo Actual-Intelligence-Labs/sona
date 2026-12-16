@@ -12,7 +12,6 @@ internal sealed partial class App
     private readonly DispatcherTimer videoPurge = new() { Interval = TimeSpan.FromMinutes(10) };
     private VideoFiles videos = null!;
     private string? lastVideo;
-    private double[] lastTimes = [];
     private CancellationTokenSource? videoOperation;
     private Task? videoTask;
     private TaskCompletionSource? videoStop;
@@ -59,7 +58,6 @@ internal sealed partial class App
         string? latest = null;
         try { latest = videos.Purge(DateTime.UtcNow); }
         catch (Exception e) { Log("video_cleanup", e); }
-        if (latest != lastVideo) lastTimes = [];
         lastVideo = latest;
     }
 
@@ -104,11 +102,9 @@ internal sealed partial class App
             }
             if (!retry)
             {
-                var motion = new VideoMotionHints();
                 var path = videos.Next();
-                await RecordVideoAsync(session, destination, path, motion);
+                await RecordVideoAsync(session, destination, path);
                 lastVideo = path;
-                lastTimes = motion.Timestamps();
                 if (settings.VideoReview)
                 {
                     Notify("Open Video prompts in Sona’s tray menu to watch or paste this recording.");
@@ -122,7 +118,7 @@ internal sealed partial class App
                 return;
             }
             var prompt = VideoInstruction.For(file, settings.VideoLocalPath, VideoPaste.IsCodex(destination),
-                settings.VideoReference, lastTimes);
+                settings.VideoReference);
             var result = await VideoPaste.DeliverAsync(destination, file, prompt, !settings.VideoLocalPath, token);
             if (result == VideoPasteResult.Partial)
                 Notify("The instructions were pasted. Use Video prompts → Copy video file to attach the clip.");
@@ -146,7 +142,7 @@ internal sealed partial class App
         }
     }
 
-    private async Task RecordVideoAsync(CancellationTokenSource session, FocusTarget destination, string path, VideoMotionHints motion)
+    private async Task RecordVideoAsync(CancellationTokenSource session, FocusTarget destination, string path)
     {
         var token = session.Token;
         var clock = new Stopwatch();
@@ -164,9 +160,7 @@ internal sealed partial class App
         void Preview(BitmapSource frame) => Dispatcher.BeginInvoke(() =>
         {
             if (!live || token.IsCancellationRequested) return;
-            double seconds = clock.Elapsed.TotalSeconds;
-            if (settings.VideoTiming) motion.Observe(frame, seconds);
-            display.UpdateVideo(frame, (int)seconds);
+            display.UpdateVideo(frame, (int)clock.Elapsed.TotalSeconds);
         });
         void Failed(string message) => Dispatcher.BeginInvoke(() =>
         {

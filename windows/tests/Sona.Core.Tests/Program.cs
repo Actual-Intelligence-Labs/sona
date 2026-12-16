@@ -124,8 +124,8 @@ Check(!ShortcutPolicy.RightAltCommandAllowed(0x04070407) && !ShortcutPolicy.Righ
 Check(!new AppSettings().AutoAddToDictionary, "correction observation defaults off");
 Check(typeof(AppSettings).GetProperties().Count(property => property.PropertyType == typeof(Shortcut)) == 2 && typeof(AppSettings).GetProperty("CommandShortcut") == null,
     "only dictation and optional video shortcuts are supported");
-Check(new AppSettings() is { VideoShortcut: null, VideoHold: false, VideoTiming: true, VideoReview: false, VideoLocalPath: false, VideoReference: "" },
-    "video starts off with tap, timing and file delivery defaults");
+Check(new AppSettings() is { VideoShortcut: null, VideoHold: false, VideoReview: false, VideoLocalPath: false, VideoReference: "" },
+    "video starts off with tap and file delivery defaults");
 Check(ShortcutPolicy.VideoAllowed(new Shortcut(0x77, 0), chord) && ShortcutPolicy.VideoAllowed(new Shortcut('K', 6), chord),
     "video accepts a function key or a distinct chord");
 Check(ShortcutPolicy.VideoAllowed(new Shortcut(0xA5, 0), rightCtrl) && ShortcutPolicy.VideoAllowed(new Shortcut(0xA2, 0), rightCtrl),
@@ -346,7 +346,7 @@ try
             "malformed or conflicting video shortcut leaves dictation alone: " + malformedVideo);
     }
     var videoPreferences = new AppSettings { Shortcut = rightCtrl, VideoShortcut = new Shortcut(0xA5, 0), VideoHold = true,
-        VideoTiming = false, VideoReview = true, VideoReference = "More space between cards." };
+        VideoReview = true, VideoReference = "More space between cards." };
     SettingsStore.Save(config, videoPreferences);
     Check(SettingsStore.Load(config) == videoPreferences, "video preferences round-trip separately from dictation");
     SettingsStore.Save(config, videoPreferences with { VideoShortcut = null, VideoReview = false, VideoLocalPath = true });

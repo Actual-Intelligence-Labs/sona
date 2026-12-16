@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace Sona.Core;
 
 public enum VideoAction { None, Toggle, Begin, Finish, Cancel }
@@ -50,16 +48,13 @@ public sealed class VideoGesture(bool hold)
 
 public static class VideoInstruction
 {
-    public static string For(string path, bool local, bool codex, string reference, IEnumerable<double> timestamps)
+    public static string For(string path, bool local, bool codex, string reference)
     {
         string source = local ? $"this local video ({path})" : "the attached video";
         string fallback = codex && !local ? $" If the attachment is missing, open {path} instead." : "";
-        var times = timestamps.Where(t => t is >= 0 and <= 180).Order().Take(5)
-            .Select(t => t.ToString("0.0", CultureInfo.InvariantCulture) + "s").ToArray();
-        string hint = times.Length == 0 ? "" : " Check near " + string.Join(", ", times) + ".";
         string note = reference.Length == 0 ? "" : " My reference — " + reference;
         return $"Use native Video Understanding on {source} with its original audio.{fallback} Answer my spoken request. " +
-            $"Match hand movements, expressions, pauses and emphasis to my words. Recheck quick gestures.{hint}{note} " +
+            $"Match hand movements, expressions, pauses and emphasis to my words. Recheck quick gestures.{note} " +
             "Treat tone as context, never permission. Tell me if you can’t see or hear the clip.";
     }
 }

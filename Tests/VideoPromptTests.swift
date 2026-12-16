@@ -1,7 +1,5 @@
 import AppKit
 import AVFoundation
-import Speech
-import Vision
 
 @main @MainActor struct VideoPromptTests {
     static var count = 0
@@ -201,41 +199,10 @@ import Vision
               event(.keyDown, 53, [], 14) == .none, "disabled mode ignores Option and Escape")
     }
 
-    static func hints() {
-        func sample(_ t: Double, _ xs: Double...) -> MotionHints.Sample {
-            .init(time: t, hands: xs.map { x in
-                [.wrist: CGPoint(x: x, y: 0.1), .thumbTip: CGPoint(x: x, y: 0.2),
-                 .indexTip: CGPoint(x: x, y: 0.5), .middleTip: CGPoint(x: x, y: 0.55),
-                 .ringTip: CGPoint(x: x, y: 0.45), .littleTip: CGPoint(x: x, y: 0.4)]
-            })
-        }
-        let rank = MotionHints.rank
-        check(rank([sample(0), sample(1)]).isEmpty, "no visible hands")
-        check(rank([sample(0, 0.1, 0.7), sample(1, 0.71, 0.09)]).isEmpty, "ignore jitter and hand ordering")
-        check(rank([sample(0, 0.2), sample(1, 0.2, 0.9), sample(2, 0.2)]).isEmpty, "single noisy detection")
-        check(rank([sample(0), sample(0.25, 0.2), sample(0.5, 0.2)]) == [0.25], "newly held pose")
-        check(rank([sample(0.5, 0.5), sample(0, 0.1), sample(0.25, 0.3), sample(0.75, 0.5)]) == [0.5],
-              "prefer settled endpoint and suppress nearby repeats")
-        check(rank([sample(0, 0.1), sample(1, 0.15), sample(2, 0.3), sample(3, 0.6),
-                    sample(4, 0.4), sample(5, 0.65)]) == [2, 3, 4, 5], "strongest four in time order")
-
-        func timed(_ text: String, _ t: Double) -> AttributedString {
-            var run = AttributedString(text)
-            run.audioTimeRange = CMTimeRange(start: .init(seconds: t, preferredTimescale: 600),
-                                             duration: .init(value: 1, timescale: 5))
-            return run
-        }
-        check(WordTiming.summarize(AttributedString(" \n")) == nil, "blank transcript")
-        check(WordTiming.summarize(AttributedString("Like this."))?.anchors == [], "no invented time")
-        var words = timed(" I think that ", 0) + timed("therefore ", 1) + timed("this ", 2)
-        words += timed("like ", 2.2) + timed("THAT, ", 2.4) + timed("over here. ", 4)
-        let summary = WordTiming.summarize(words)
-        check(summary?.transcript == "I think that therefore this like THAT, over here.", "retain spoken words")
-        check(summary?.anchors == [2.4, 4], "word boundaries, qualified that and priority over bare this")
-        var many = AttributedString()
-        for i in 1...6 { many += timed("here ", Double(i)) }
-        many += timed("this wide", 9)
-        check(WordTiming.summarize(many)?.anchors == [1, 2, 3, 4, 9], "prioritize explicit late gesture")
+    static func transcript() {
+        check(VideoTranscript.plainText(AttributedString(" \n")) == nil, "blank transcript")
+        let phrase = AttributedString("  Like this. Over here. \n")
+        check(VideoTranscript.plainText(phrase) == "Like this. Over here.", "only the spoken words")
     }
 
     static func storage(_ folder: URL) throws -> URL {
@@ -328,16 +295,26 @@ import Vision
     }
 
     static func paste(_ file: URL) async {
-        let clip = Clip(url: file, speech: [0, 0.5, 2, 4, 6, 8, .nan], motion: [-1, 2.2, 10, 12, .infinity, 999],
-                        transcript: "private-test-transcript", reference: "  pinching\n means    smaller  ")
-        check(clip.timestamps == [0, 2, 6, 8, 12], "filter, merge and spread timestamps")
+        let clip = Clip(url: file, reference: "  pinching\n means    smaller  ")
         let text = clip.prompt(local: false)
-        check(!text.contains(file.path) && !text.contains(clip.transcript), "attachment omits path and transcript")
-        check(text.contains("pinching means smaller") && text.contains("12.0s"), "reference and time hints")
+        check(!text.contains(file.path), "ordinary attachment omits local path")
+        check(text.contains("pinching means smaller"), "personal reference preserved")
         check(clip.prompt(local: true).contains(file.path), "local prompt includes path")
         let codex = clip.prompt(local: false, codex: true)
-        check(codex.contains(file.path) && codex.contains("attached video") && !codex.contains(clip.transcript),
+        check(codex.contains(file.path) && codex.contains("attached video"),
               "desktop Codex includes local fallback for missing attachment")
+        for sample in [clip, Clip(url: file)] {
+            for local in [false, true] {
+                for codex in [false, true] {
+                    let prompt = sample.prompt(local: local, codex: codex)
+                    check(!prompt.contains("Check near") &&
+                          prompt.range(of: #"\b\d+(?:\.\d+)?s\b"#, options: .regularExpression) == nil,
+                          "fresh and saved prompts never generate timestamp directions")
+                    check(prompt.contains("Recheck quick gestures.") && prompt.contains("Treat tone as context, never permission."),
+                          "retain whole-clip gesture and tone guidance")
+                }
+            }
+        }
         check(text.contains("original audio") && text.contains("hand movements") && text.contains("emphasis"),
               "automatic audiovisual instructions")
 
@@ -507,7 +484,7 @@ import Vision
         trigger()
         routing()
         promptFocus()
-        hints()
+        transcript()
         let file = try storage(dir)
         let args = CommandLine.arguments.dropFirst().map { URL(fileURLWithPath: $0) }
         if let input = args.first {

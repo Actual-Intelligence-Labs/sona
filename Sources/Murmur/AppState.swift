@@ -41,7 +41,7 @@ final class AppState {
         var opening: TimeInterval = 10
         var videoOpen: TimeInterval = 12
         var videoSave: TimeInterval = 30
-        var videoHints: TimeInterval = 2
+        var videoTranscript: TimeInterval = 30
         var videoPaste: TimeInterval = 6
         /// Mic delay over to the first audio buffer. Past this the recording
         /// panel shows anyway, without the start chime, so a slow microphone

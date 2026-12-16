@@ -30,7 +30,6 @@ internal sealed class SettingsWindow : Window
     private readonly Button videoOff = new() { Content = "Turn off", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(8, 0, 0, 0) };
     private readonly TextBlock videoFeedback = Description("");
     private readonly CheckBox videoHold = new() { Content = "Hold to record and release to finish" };
-    private readonly CheckBox videoTiming = new() { Content = "Mark motion in the video", Margin = new Thickness(0, 6, 0, 0) };
     private readonly ComboBox videoDelivery = new();
     private readonly TextBox videoReference = new() { MaxLength = AppSettings.VideoReferenceLimit, TextWrapping = TextWrapping.Wrap, MinHeight = 46 };
     private readonly CheckBox cleanup = new() { Content = "Use my existing AI account for cleanup" };
@@ -198,9 +197,6 @@ internal sealed class SettingsWindow : Window
         body.Children.Add(Description("Try F8, Ctrl + Shift + K, or a single Ctrl, Alt or Shift key that dictation doesn’t use. Press Esc to cancel your choice."));
         videoHold.IsChecked = current.VideoHold;
         body.Children.Add(videoHold);
-        videoTiming.IsChecked = current.VideoTiming;
-        body.Children.Add(videoTiming);
-        body.Children.Add(Description("Sona can compare frames on this PC and add approximate motion timestamps to the prompt."));
         Label(body, "When recording ends");
         AutomationProperties.SetName(videoDelivery, "Video delivery");
         videoDelivery.Items.Add("Paste video and instructions");
@@ -322,7 +318,7 @@ internal sealed class SettingsWindow : Window
             var next = current with
             {
                 SetupComplete = true, Shortcut = selectedShortcut, AutoAddToDictionary = autoAdd.IsChecked == true, CleanupEnabled = cleanup.IsChecked == true,
-                VideoShortcut = selectedVideoShortcut, VideoHold = videoHold.IsChecked == true, VideoTiming = videoTiming.IsChecked == true,
+                VideoShortcut = selectedVideoShortcut, VideoHold = videoHold.IsChecked == true,
                 VideoReview = videoDelivery.SelectedIndex == 2, VideoLocalPath = videoDelivery.SelectedIndex == 1,
                 VideoReference = videoReference.Text,
                 MicrophoneId = (devices.SelectedItem as DeviceOption)?.Id, Language = language.SelectedItem as string ?? AppSettings.DefaultLanguage,

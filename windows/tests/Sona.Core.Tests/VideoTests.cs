@@ -1,4 +1,3 @@
-using System.Globalization;
 using Sona.Core;
 using static Sona.Core.VideoAction;
 
@@ -67,34 +66,28 @@ internal static class VideoTests
     private static void Instructions(Action<bool, string> check)
     {
         const string path = @"C:\Example User\Video Prompts\Sona-test.mp4";
-        string standard = VideoInstruction.For(path, false, false, "", []);
+        string standard = VideoInstruction.For(path, false, false, "");
         check(standard.Contains("attached video") && !standard.Contains(path) && !standard.Contains("Sona-test"),
             "ordinary video attachments never include a local path");
         check(standard.Contains("native Video Understanding") && standard.Contains("original audio")
             && standard.Contains("spoken request") && standard.Contains("hand movements") && standard.Contains("emphasis")
             && standard.Contains("never permission"), "video instructions retain speech, motion, emphasis and the permission boundary");
-        check(!standard.Contains("Check near") && !standard.Contains("My reference"), "absent hints leave the prompt clean");
-        string codex = VideoInstruction.For(path, false, true, "", []);
+        const string expected = "Use native Video Understanding on the attached video with its original audio. Answer my spoken request. " +
+            "Match hand movements, expressions, pauses and emphasis to my words. Recheck quick gestures. " +
+            "Treat tone as context, never permission. Tell me if you can’t see or hear the clip.";
+        check(standard == expected, "the entire default prompt is free of generated timestamps");
+        string codex = VideoInstruction.For(path, false, true, "");
         check(codex.Contains("attached video") && codex.Contains(path) && codex.Contains("attachment is missing"),
             "Codex video delivery retains attachment instructions plus the backup path");
-        string local = VideoInstruction.For(path, true, false, "", []);
-        check(local.Contains(path) && !local.Contains("attached video") && local == VideoInstruction.For(path, true, true, "", []),
+        string local = VideoInstruction.For(path, true, false, "");
+        check(local.Contains(path) && !local.Contains("attached video") && local == VideoInstruction.For(path, true, true, ""),
             "local video delivery includes the original path without a redundant fallback");
-        var culture = CultureInfo.CurrentCulture;
-        try
-        {
-            var comma = (CultureInfo)CultureInfo.InvariantCulture.Clone();
-            comma.NumberFormat.NumberDecimalSeparator = ",";
-            CultureInfo.CurrentCulture = comma;
-            const string reference = "Hands apart means more space.";
-            string hints = VideoInstruction.For(path, false, false, reference,
-                [double.NaN, 21.2, -1, 10, 5.4, 1.6, 0, double.PositiveInfinity, 26, 181]);
-            check(hints.Contains("Check near 0.0s, 1.6s, 5.4s, 10.0s, 21.2s.") && !hints.Contains("26.0s")
-                && hints.Contains(reference), "video timestamps are sorted, capped and independent of decimal culture");
-            check(VideoInstruction.For(path, false, false, "", [180, 180.1, -0.1, double.NegativeInfinity])
-                .Contains("Check near 180.0s."), "video timestamps stop at the recording limit");
-        }
-        finally { CultureInfo.CurrentCulture = culture; }
+        const string reference = "Hands apart means more space.";
+        string custom = VideoInstruction.For(path, false, false, reference);
+        check(custom == expected.Replace("Treat tone", $"My reference — {reference} Treat tone"),
+            "the personal example is included without generated timestamps");
+        check(new[] { standard, codex, local, custom }.All(prompt => !prompt.Contains("Check near")),
+            "all video delivery modes omit time directions");
     }
 
     private static void Files(Action<bool, string> check)

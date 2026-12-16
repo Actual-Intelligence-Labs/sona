@@ -11,7 +11,7 @@ clang -fobjc-arc -fmodules -fmodules-cache-path="$out/module-cache" -c Sources/S
 swiftc -swift-version 5 -module-cache-path "$out/module-cache" \
   -I Sources/SonaObjC/include "$out/SonaObjC.o" \
   Sources/Murmur/{FrameworkException,FocusedElement,TextInserter,HotKeyBinding,HotKeyRouter}.swift \
-  Sources/Murmur/Video/{Guard,Logic,VideoGesture,Paste,MotionHints,WordTiming,Recorder}.swift \
+  Sources/Murmur/Video/{Guard,Logic,VideoGesture,Paste,VideoTranscript,Recorder}.swift \
   Tests/VideoPromptTests.swift -o "$out/tests"
 tests="$PWD/$out/tests"
 cd "$caller"

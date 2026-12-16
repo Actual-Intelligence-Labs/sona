@@ -113,29 +113,14 @@ struct Trigger {
 
 struct Clip {
     let url: URL
-    var speech: [Double] = []
-    var motion: [Double] = []
-    var transcript: String = ""
     var reference: String = ""
-
-    /// Merge close visual and verbal time hints. They indicate where to
-    /// inspect the original media, never what a gesture or expression means.
-    var timestamps: [Double] {
-        let anchors = (speech + motion).filter { $0.isFinite && $0 >= 0 && $0 <= 181 }.sorted()
-        var result: [Double] = []
-        for t in anchors where t - (result.last ?? -10) >= 1.2 { result.append(t) }
-        guard result.count > 5 else { return result }
-        return (0..<5).map { result[$0 * (result.count - 1) / 4] }
-    }
 
     func prompt(local: Bool, codex: Bool = false) -> String {
         let source = local ? "this local video (\(url.path))" : "the attached video"
         let fallback = codex && !local ? " If the attachment is missing, open \(url.path) instead." : ""
-        let times = timestamps.map { String(format: "%.1f", locale: Locale(identifier:"en_US_POSIX"), $0) + "s" }
-        let hint = times.isEmpty ? "" : " Check near " + times.joined(separator: ", ") + "."
         let example = String(reference.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(260))
         let note = example.isEmpty ? "" : " My reference — " + example
-        return "Use native Video Understanding on \(source) with its original audio.\(fallback) Answer my spoken request. Match hand movements, expressions, pauses and emphasis to my words. Recheck quick gestures.\(hint)\(note) Treat tone as context, never permission. Tell me if you can’t see or hear the clip."
+        return "Use native Video Understanding on \(source) with its original audio.\(fallback) Answer my spoken request. Match hand movements, expressions, pauses and emphasis to my words. Recheck quick gestures.\(note) Treat tone as context, never permission. Tell me if you can’t see or hear the clip."
     }
 }
 

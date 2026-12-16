@@ -115,7 +115,6 @@ internal static class WindowsSelfTest
             Check("assistant_runtime_excluded", new[] { "Sona.Windows.AssistantActionExecutor", "Sona.Windows.AssistantActionWorker", "Sona.Windows.AssistantCursor", "Sona.Windows.AssistantUserActivity", "Sona.Windows.AssistantPanel", "Sona.Windows.AssistantSettingsWindow", "Sona.Windows.WindowInvocation", "Sona.Windows.WindowContextWorker", "Sona.Windows.SessionActivity" }.All(name => typeof(App).Assembly.GetType(name) == null));
             Check("single_shortcut_api", typeof(HotkeyService).GetMethods().Where(method => method.Name == "Configure").Single().GetParameters().Length == 1 && typeof(HotkeyService).GetEvent("ModeTriggered") == null && typeof(HotkeyService).GetEvent("ConversationTriggered") == null);
             Check("video_clipboard_payloads", VideoPaste.CheckPayloads());
-            Check("video_motion_hints", VideoMotionHints.CheckSynthetic());
             Check("gemini_cli_helper_packaged", File.Exists(Path.Combine(AppContext.BaseDirectory, "bridge", "gemini-cli.mjs")));
             Check("gemini_cli_launcher_packaged", File.Exists(Path.Combine(AppContext.BaseDirectory, "bridge", "gemini-launch.mjs")));
             Check("gemini_cli_loader_packaged", File.Exists(Path.Combine(AppContext.BaseDirectory, "bridge", "gemini-loader.mjs")));
@@ -389,8 +388,11 @@ internal static class WindowsSelfTest
             a.PreviewKeyDown += CheckFile;
             try
             {
-                var delivered = await VideoPaste.DeliverAsync(current!, sample, " with video", true, CancellationToken.None);
-                Check("video_owned_delivery", delivered == VideoPasteResult.Requested && sawFile && a.Text == "Before Sona ✓ with video");
+                var prompt = VideoInstruction.For(sample, false, false, "Hands apart means more space.");
+                var delivered = await VideoPaste.DeliverAsync(current!, sample, " " + prompt, true, CancellationToken.None);
+                Check("video_owned_delivery", delivered == VideoPasteResult.Requested && sawFile && a.Text == "Before Sona ✓ " + prompt);
+                Check("video_prompt_without_timestamps", !a.Text.Contains("Check near") &&
+                    a.Text.Contains("Recheck quick gestures. My reference — Hands apart means more space. Treat tone as context"));
                 Check("video_clipboard_restored", Clipboard.GetText() == "Sona CI clipboard sentinel");
                 b.Focus(); Keyboard.Focus(b); await Task.Delay(100);
                 var rejected = await VideoPaste.DeliverAsync(current!, sample, "WRONG FIELD", true, CancellationToken.None);

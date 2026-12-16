@@ -5,7 +5,7 @@ import AVFoundation
 /// focus tracker are shared with ordinary dictation. No model runs remotely
 /// here. The recipient decides whether to inspect the movie.
 @MainActor final class VideoPrompt: NSObject {
-    private enum Phase { case idle, authorizing, opening, recording, saving, indexing, pasting }
+    private enum Phase { case idle, authorizing, opening, recording, saving, pasting, transcribing }
     private var phase: Phase = .idle
     var busy: Bool { phase != .idle || editing }
     private var editing = false
@@ -20,9 +20,6 @@ import AVFoundation
     private var session = 0
     private var timer: Task<Void, Never>?
     private var processing: Task<Void, Never>?
-    private var speech: Task<WordTiming.Result?, Never>?
-    private var hands: Task<[Double], Never>?
-    private var pending: Clip?
     private var latest: Clip?
     private var cuePlaying = false
     private var purgeTimer: Timer?
@@ -56,7 +53,6 @@ import AVFoundation
     var hold: Bool { defaults.bool(forKey: "video.hold") }
     private var mode: Delivery { Delivery(rawValue: defaults.string(forKey: "video.delivery") ?? "") ?? .attach }
     private var reference: String { defaults.string(forKey: "video.reference") ?? "" }
-    private var useTiming: Bool { !defaults.bool(forKey: "video.skipTiming") }
     init(_ bar: StatusBarController, _ cue: CuePlaying, _ deadlines: AppState.Deadlines) {
         self.bar = bar; self.cue = cue; self.deadlines = deadlines
         super.init()
@@ -227,45 +223,41 @@ import AVFoundation
             }
         case .success(let url):
             bar.showProcessing()
-            phase = .indexing
-            pending = Clip(url: url, reference: reference)
-            guard useTiming else { deliver(id); return }
-            let words = Task.detached(priority: .userInitiated) { await WordTiming.analyze(url) }
-            let motion = Task.detached(priority: .userInitiated) { await MotionHints.analyze(url) }
-            speech = words; hands = motion
-            // Independent callbacks let a slow model miss the deadline without
-            // losing hints from the other or delaying delivery of the video.
-            processing = Task { [weak self] in
-                let result = await words.value
-                guard let self, self.session == id, self.phase == .indexing else { return }
-                self.pending?.speech = result?.anchors ?? []
-                self.pending?.transcript = result?.transcript ?? ""
-                self.speech = nil
-                if self.hands == nil { self.deliver(id) }
-            }
-            Task { [weak self] in
-                let hints = await motion.value
-                guard let self, self.session == id, self.phase == .indexing else { return }
-                self.pending?.motion = hints
-                self.hands = nil
-                if self.speech == nil { self.deliver(id) }
-            }
-            timer = Task { [weak self, delay = deadlines.videoHints] in
-                try? await Task.sleep(for: .seconds(delay))
-                guard !Task.isCancelled else { return }
-                self?.deliver(id)
-            }
+            let clip = Clip(url: url, reference: reference)
+            latest = clip
+            let mode = self.mode
+            guard mode != .review else { end("Saved in Sona → Video prompts."); return }
+            sendPrompt(clip, mode: mode, id: id)
         }
     }
-    private func deliver(_ id: Int) {
-        guard session == id, phase == .indexing, let clip = pending else { return }
-        timer?.cancel()
-        speech?.cancel(); hands?.cancel()
-        latest = clip; pending = nil
-        let mode = self.mode
-        guard mode != .review else { end("Saved in Sona → Video prompts."); return }
-        sendPrompt(clip, mode: mode, id: id)
+
+    // Plain text is a separate, explicit action. Recording and pasting a movie
+    // never wait for a recognizer or inspect the content of the clip.
+    private func copyTranscript(_ clip: Clip) {
+        guard let initial = try? catchingFrameworkException({ NSPasteboard.general.changeCount }) else {
+            bar.showError("The clipboard is unavailable.")
+            return
+        }
+        session &+= 1
+        let id = session
+        phase = .transcribing
+        bar.showProcessing()
+        arm(deadlines.videoTranscript, "Transcription timed out. Please retry.")
+        processing = Task { [weak self] in
+            let text = await VideoTranscript.analyze(clip.url)
+            guard let self, self.session == id, !Task.isCancelled else { return }
+            guard let text else { self.end("No local transcript available."); return }
+            do {
+                let copied = try catchingFrameworkException {
+                    guard NSPasteboard.general.changeCount == initial else { return false }
+                    return ClipPaste.copy(ClipPaste.text(text))
+                }
+                self.end(copied ? nil : "Clipboard changed. Copy again.")
+            } catch { self.end("Couldn’t copy the transcript.") }
+        }
+        bar.refreshMenu()
     }
+
     private func sendPrompt(_ clip: Clip, mode: Delivery, id: Int, fileOnly: Bool = false) {
         guard let target else { end("Focus changed. Use Paste last video."); return }
         phase = .pasting
@@ -328,12 +320,8 @@ import AVFoundation
     private func end(_ message: String?) {
         session &+= 1
         timer?.cancel(); timer = nil
-        speech?.cancel(); speech = nil
-        hands?.cancel(); hands = nil
         processing?.cancel(); processing = nil
         paste.restore()
-        if let pending { try? FileManager.default.removeItem(at: pending.url) }
-        pending = nil
         target = nil
         requireOriginalField = false
         FocusedElement.endTrackingActivity()
@@ -377,10 +365,9 @@ extension VideoPrompt {
         add("Hold instead of tap", "hold", checked: hold, enabled: key != nil)
         menu.addItem(.separator())
         for choice in Delivery.allCases { add(choice.rawValue, choice.rawValue, checked: mode == choice) }
-        add("Mark gestures and spoken cues", "timing", checked: useTiming)
         add("Personal example…", "reference")
         add("How video prompts work…", "help")
-        if let latest {
+        if latest != nil {
             menu.addItem(.separator())
             add("Paste last video", "paste")
             add("Paste video only", "pasteFile")
@@ -388,7 +375,7 @@ extension VideoPrompt {
             add("Copy last video", "file")
             add("Copy instructions", "instructions")
             add("Copy prompt with local path", "local")
-            if !latest.transcript.isEmpty { add("Copy transcript", "words") }
+            add("Copy transcript", "words")
             add("Show in Finder", "show")
             add("Delete last video…", "delete")
         }
@@ -410,7 +397,6 @@ extension VideoPrompt {
             switch action {
             case "off": defaults.set(true, forKey: "video.disabled"); rebind()
             case "hold": defaults.set(!hold, forKey: "video.hold"); rebind()
-            case "timing": defaults.set(useTiming, forKey: "video.skipTiming")
             case "reference", "help", "delete": dialog(action)
             default:
                 guard let latest, FileManager.default.fileExists(atPath: latest.url.path) else { refreshFiles(); return }
@@ -420,7 +406,7 @@ extension VideoPrompt {
                 case "watch": NSWorkspace.shared.open(latest.url); return
                 case "show": NSWorkspace.shared.activateFileViewerSelecting([latest.url]); return
                 case "file": copied = ClipPaste.copy(ClipPaste.file(latest))
-                case "words": copied = ClipPaste.copy(ClipPaste.text(latest.transcript))
+                case "words": copyTranscript(latest); return
                 default: copied = ClipPaste.copy(ClipPaste.text(latest.prompt(local: action == "local")))
                 }
                 if !copied { bar.showError("Couldn’t copy the video prompt.") }
@@ -454,7 +440,7 @@ extension VideoPrompt {
 
             Sona pastes instructions and your MP4. The Codex desktop prompt also includes the local file path as a backup. Check the attachment before sending. Apps may upload files when pasted.
 
-            Timing hints use on-device hand detection and installed speech models. The receiving AI needs audio and video support. Sona clears local clips after 24 hours while running or on next launch.
+            The receiving AI needs audio and video support. Copy transcript uses on-device speech recognition when available. Sona clears local clips after 24 hours while running or on next launch.
             """
             alert.addButton(withTitle: "OK")
         }

@@ -20,7 +20,6 @@ public sealed record AppSettings
     // Video is opt-in even on machines that once had a command shortcut.
     public Shortcut? VideoShortcut { get; init; }
     public bool VideoHold { get; init; }
-    public bool VideoTiming { get; init; } = true;
     public bool VideoReview { get; init; }
     public bool VideoLocalPath { get; init; }
     public const int VideoReferenceLimit = 260;
@@ -82,7 +81,6 @@ public static class SettingsStore
                 VideoShortcut = document["videoShortcut"] is JsonObject video && video["virtualKey"] != null && video["modifiers"] != null
                     ? Read<Shortcut?>("videoShortcut", null) : null,
                 VideoHold = Read("videoHold", false), VideoReview = Read("videoReview", false),
-                VideoTiming = Read("videoTiming", true),
                 VideoLocalPath = Read("videoLocalPath", false), VideoReference = Read("videoReference", ""),
                 AutoAddToDictionary = Read("autoAddToDictionary", false), CleanupEnabled = Read("cleanupEnabled", true),
                 Language = Read("language", AppSettings.DefaultLanguage), MicrophoneId = Read<string?>("microphoneId", null), NodePath = Read<string?>("nodePath", null),
